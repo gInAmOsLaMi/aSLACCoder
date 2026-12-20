@@ -3,6 +3,7 @@ use "signals"
 use "constrained_types"
 use "files"
 use "llm"
+use "mcpclient"
 use "net"
 use "tools"
 
@@ -25,7 +26,7 @@ actor Main
     end
 
     if _has(args, "--version") then
-      env.out.print("aslaccoder 0.2.0 (phase 2: LLM chat)")
+      env.out.print("aslaccoder 0.4.0 (phase 4: MCP client)")
       Exit(0)
       return
     end
@@ -97,6 +98,23 @@ actor Main
     agent.attach(client)
     let tools = ToolRunner(env.root, config.cwd, agent)
     agent.attach_tools(tools)
+    // The MCP server (when configured) is spawned immediately; the agent
+    // holds the first turn until its tool list arrives or the server
+    // proves unavailable. The server sees stdin EOF when this process
+    // exits and shuts itself down.
+    match config.mcp_path
+    | let path: String val =>
+      let mcp = MCPClient(
+        env.root,
+        path,
+        config.cwd,
+        env.vars,
+        agent,
+        agent)
+      agent.attach_mcp(mcp)
+    | None =>
+      None
+    end
     tui.start(term, agent)
 
   fun ref _parse(args: Array[String] val): (Config val | String val) =>
@@ -105,6 +123,7 @@ actor Main
     var api_key: (String val | None) = None
     var cwd: String val = ""
     var auto_approve = false
+    var mcp_path: (String val | None) = None
     var i: USize = 1
 
     while i < args.size() do
@@ -145,6 +164,14 @@ actor Main
           end
         | "--yolo" =>
           auto_approve = true
+        | "--mcp" =>
+          match _value(args, i + 1)
+          | let v: String val =>
+            mcp_path = v
+            i = i + 1
+          | None =>
+            return "--mcp requires a value (path to the server binary)"
+          end
         else
           return ("unrecognized argument: ").add(arg)
         end
@@ -167,7 +194,7 @@ actor Main
         Path.cwd()
       end
 
-    Config(base_url, model, api_key, workspace, auto_approve)
+    Config(base_url, model, api_key, workspace, auto_approve, mcp_path)
 
   fun ref _get(args: Array[String] val, i: USize): (String val | None) =>
     if i < args.size() then
@@ -222,6 +249,8 @@ actor Main
     out.print("  --api-key KEY    API key")
     out.print("  --cwd DIR        project directory the agent works in")
     out.print("  --yolo           skip confirmation prompts (not recommended)")
+    out.print("  --mcp PATH       MCP server binary to spawn over stdio;")
+    out.print("                   its tools are offered under the mcp__ prefix")
     out.print("  -h, --help       show this help")
     out.print("  --version        show version")
 

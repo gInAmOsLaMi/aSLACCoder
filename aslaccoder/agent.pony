@@ -1,16 +1,20 @@
 use "json"
 use "llm"
+use "mcpclient"
 use "net"
 use "tools"
 
-actor Agent is (LlmNotify & ToolNotify)
+actor Agent is (LlmNotify & ToolNotify & MCPStatusNotify)
   """
   The conversation loop: keeps the multi-turn history — append-only, so
   the server's prompt/KV cache keeps hitting on every turn — and drives
   one LLM turn at a time, executing tool-call batches between model turns.
 
-  Main constructs the LlmClient and ToolRunner (both hold this actor's
-  tag for callbacks) and hands them over with attach().
+  Main constructs the LlmClient, ToolRunner, and (optionally) MCPClient
+  — all hold this actor's tag for callbacks — and hands them over with
+  attach(). When an MCP server is configured, the first turn waits for
+  its tool list so the model sees one stable tool set for the whole
+  conversation.
   """
   let _config: Config
   let _tui: Tui tag
@@ -19,6 +23,12 @@ actor Agent is (LlmNotify & ToolNotify)
   let _history: Array[ChatMessage] = Array[ChatMessage]
   var _client: (LlmClient tag | None) = None
   var _tools: (ToolRunner tag | None) = None
+  var _mcp: (MCPClient tag | None) = None
+  var _mcp_enabled: Bool = false
+  var _mcp_ready: Bool = false
+  var _mcp_failed: Bool = false
+  var _queued_input: (String val | None) = None
+  var _tool_schemas: JSONArray val = ToolSchemas.all()
   var _busy: Bool = false
   var _cancelled: Bool = false
   var _auto_approve: Bool = false
@@ -46,12 +56,23 @@ actor Agent is (LlmNotify & ToolNotify)
   be attach_tools(tools: ToolRunner tag) =>
     _tools = tools
 
+  be attach_mcp(mcp: MCPClient tag) =>
+    _mcp = mcp
+    _mcp_enabled = true
+
   be user_input(text: String) =>
     """
     Handle a submitted user line.
     """
     if _busy then
       _tui.set_status("busy — wait for the current turn")
+      return
+    end
+    if _mcp_enabled and not _mcp_ready and not _mcp_failed then
+      // The tool set is not fixed until the MCP handshake settles; hold
+      // the line rather than offer the model a partial tool list.
+      _queued_input = text
+      _tui.set_status("connecting to MCP server...")
       return
     end
     match _client
@@ -63,8 +84,45 @@ actor Agent is (LlmNotify & ToolNotify)
       _tool_index = 0
       _tui.set_status("thinking...")
       _history.push(UserMessage(text))
-      client.chat(_snapshot())
+      client.chat(_snapshot(), _tool_schemas)
     end
+
+  // --- MCPStatusNotify ---
+
+  be mcp_ready(schemas: JSONArray val) =>
+    _mcp_ready = true
+    _tool_schemas = _merge_schemas(schemas)
+    _take_queued_input()
+
+  be mcp_failed(err: String val) =>
+    _mcp_failed = true
+    _tui.show_error(err)
+    _take_queued_input()
+
+  fun ref _take_queued_input() =>
+    """
+    Run the line the user submitted while the MCP handshake was pending.
+    """
+    match _queued_input
+    | let text: String val =>
+      _queued_input = None
+      user_input(text)
+    | None =>
+      None
+    end
+
+  fun ref _merge_schemas(mcp_schemas: JSONArray val): JSONArray val =>
+    """
+    Built-in tools plus the MCP server's, in one immutable list.
+    """
+    var out = JSONArray()
+    for s in _tool_schemas.values() do
+      out = out.push(s)
+    end
+    for s in mcp_schemas.values() do
+      out = out.push(s)
+    end
+    out
 
   fun ref _snapshot(): Array[ChatMessage] val =>
     """
@@ -174,15 +232,26 @@ actor Agent is (LlmNotify & ToolNotify)
 
   fun ref _dispatch_tool(tc: LlmToolCall val) =>
     _tui.set_status("running ".add(tc.name))
-    match _tools
-    | let tools: ToolRunner tag =>
-      tools.execute(tc)
-    | None =>
-      _history.push(
-        ToolMessage(tc.id, "Tool execution is unavailable."))
-      _tool_index = _tool_index + 1
-      _next_tool()
+    if MCPTools.is_mcp(tc.name) then
+      match _mcp
+      | let mcp: MCPClient tag =>
+        mcp.call(tc.id, tc.name, tc.arguments)
+      | None =>
+        _skip_tool(tc, "The MCP client is unavailable.")
+      end
+    else
+      match _tools
+      | let tools: ToolRunner tag =>
+        tools.execute(tc)
+      | None =>
+        _skip_tool(tc, "Tool execution is unavailable.")
+      end
     end
+
+  fun ref _skip_tool(tc: LlmToolCall val, reason: String val) =>
+    _history.push(ToolMessage(tc.id, reason))
+    _tool_index = _tool_index + 1
+    _next_tool()
 
   fun ref _confirm_detail(tc: LlmToolCall val): String val =>
     """
@@ -211,7 +280,7 @@ actor Agent is (LlmNotify & ToolNotify)
     _tui.set_status("thinking...")
     match _client
     | let client: LlmClient tag =>
-      client.chat(_snapshot())
+      client.chat(_snapshot(), _tool_schemas)
     end
 
   fun ref _finish_turn() =>

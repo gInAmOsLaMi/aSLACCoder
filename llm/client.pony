@@ -1,4 +1,5 @@
 use "http_client"
+use "json"
 use "net"
 
 // ---- endpoint ----
@@ -281,9 +282,10 @@ actor LlmClient is HTTPClientConnectionActor
     _ready = false
     _dead = false
 
-  be chat(messages: Array[ChatMessage] val) =>
+  be chat(messages: Array[ChatMessage] val, tools: JSONArray val) =>
     """
-    Run one streaming turn over the given conversation history.
+    Run one streaming turn over the given conversation history, offering
+    the given OpenAI tool schemas to the model.
     """
     if _streaming then
       return
@@ -296,7 +298,7 @@ actor LlmClient is HTTPClientConnectionActor
     _parser = None
 
     let body: String val =
-      Serialize.request_body(_model, messages, ToolSchemas.all())
+      Serialize.request_body(_model, messages, tools)
     var opts = Request.post(_path.add("/chat/completions"))
       .header("Accept", "text/event-stream")
     match _api_key

@@ -2,17 +2,19 @@
 
 A terminal AI coding agent written in Pony.
 
-**Status: phase 2** — multi-turn LLM chat. The TUI, the OpenAI-compatible
-streaming client, and the multi-turn conversation loop work end to end
-(verified against a mock server: history grows append-only, 2 → 4 → 6
-messages across turns). Tools land in phase 3.
+**Status: phase 4** — tools, workspace jail, confirmations, and MCP.
+The agent reads/writes/edits files, searches, lists, and runs shell
+commands inside a `--cwd` jail (mutating tools ask first, unless
+`--yolo`), and can drive any MCP server over stdio — its tools join the
+model's tool set under the `mcp__` prefix. All verified end to end
+against mock LLM servers and the real `mcp/pony-mcp-text`.
 
 ## Build
 
 ```bash
 make               # release build -> build/aslaccoder
 make config=debug  # fast debug build (--debug --thin-lto)
-make test          # build and run the unit tests (render + llm)
+make test          # build and run the unit tests (render + llm + tools + mcp)
 make clean
 ```
 
@@ -24,12 +26,14 @@ the project root. TLS uses OpenSSL 3.x by default; override with
 ## Usage
 
 ```bash
-# Against a local Ollama:
+# Against a local Ollama, working in the current project:
 ./build/aslaccoder --base-url http://localhost:11434/v1 --model qwen2.5-coder:3b
 
-# Against anything OpenAI-compatible (vLLM, llama.cpp server, OpenRouter...):
+# Against anything OpenAI-compatible (vLLM, llama.cpp server, OpenRouter...),
+# with the web-fetch MCP server attached:
 ./build/aslaccoder --base-url https://openrouter.ai/api/v1 \
-    --model <model-name> --api-key <key>
+    --model <model-name> --api-key <key> \
+    --mcp ./mcp/pony-mcp-text
 ```
 
 | Flag | Meaning |
@@ -37,35 +41,56 @@ the project root. TLS uses OpenSSL 3.x by default; override with
 | `--base-url` | OpenAI-compatible API base URL (default: `http://localhost:11434/v1`) |
 | `--model` | model name |
 | `--api-key` | API key (sent as a bearer token) |
-| `--cwd` | project directory the agent works in (used from phase 3) |
+| `--cwd` | project directory the agent works in (the tool jail) |
 | `--yolo` | skip confirmation prompts (not recommended) |
+| `--mcp` | path to an MCP server binary; spawned over stdio, its tools are offered to the model |
 
 In the TUI: type and press Enter to send; Up/Down browse input history;
 PageUp/PageDown scroll the conversation; Esc cancels the in-flight turn;
 Ctrl-C quits (restores the terminal).
 
+The model gets six built-in tools — `read_file`, `write_file`, `edit_file`,
+`list_dir`, `search`, `run_command` — confined to the `--cwd` workspace.
+Mutating tools (`write_file`, `edit_file`, `run_command`) ask first:
+`y` approves once, `n` denies, `a` always approves for the session;
+`--yolo` skips the prompts. MCP server tools (`mcp__` prefix) are
+read-only fetchers and run without confirmation.
+
 The conversation is append-only across turns, so servers with prompt/KV
 caching (Ollama, vLLM) reuse the shared prefix and later turns are cheaper
 and faster. Nothing is written to disk: the conversation lives in memory
-for the life of the process.
+for the life of the process. When this process exits, any MCP server sees
+EOF on its stdin and shuts itself down.
 
 ## Architecture
 
 ```
 Main ── parses args, builds the terminal stack, wires actors
- ├── Tui        owns the screen: conversation view, input line, lifecycle
- ├── Agent      conversation loop (phase 1: mock echo; phase 2: LLM)
- ├── ANSITerm   stdlib `term`: raw mode, escape decoding, resize signals
- └── Tools      (phase 3: file/shell tools behind confirmations)
+ ├── Tui          owns the screen: conversation view, input line,
+ │                confirmation prompts, lifecycle
+ ├── Agent        conversation loop: turn state machine, tool batches,
+ │                confirm routing, MCP handshake gating
+ ├── ANSITerm     stdlib `term`: raw mode, escape decoding, resize signals
+ ├── LlmClient    OpenAI-compatible SSE streaming (llm/)
+ ├── ToolRunner   file/shell tools inside the workspace jail (tools/)
+ └── MCPClient    optional MCP server over stdio (mcpclient/)
 ```
 
 - `aslaccoder/render/` — pure, tested screen logic: word wrap, input-line
   editing state, full-screen ANSI composition. No I/O; unit tested.
+- `tools/` — `WorkspaceOps` (synchronous, tested): every path is resolved
+  against the workspace lexically and refused if it escapes;
+  `ToolRunner` (actor) delegates file tools to it and runs shell commands
+  via `StartProcess`.
+- `mcpclient/` — `MCPClient` (actor): spawns the server, runs the
+  initialize handshake, lists tools, forwards `tools/call`s, and matches
+  responses by JSON-RPC id. The pure wire-shape translations live in
+  `MCPTools` and are unit tested without a server.
 - The TUI renders the whole screen per update and flushes each write
   (`OutStream` is buffered). Degenerate terminal sizes (non-tty stdin) are
   ignored rather than blanking the screen.
 - Messages cross actor boundaries as `val`/`iso`; the agent's conversation
-  history will be append-only to exploit server-side prompt/KV caching.
+  history is append-only to exploit server-side prompt/KV caching.
 
 ## Roadmap
 
@@ -73,20 +98,21 @@ Main ── parses args, builds the terminal stack, wires actors
 2. **Phase 2 (done)** — LLM client: OpenAI-compatible chat completions with
    SSE streaming (`http_client` + `json`, stdlib), multi-turn append-only
    loop, Esc-to-cancel, reconnect on stale connections.
-3. **Phase 3** — tools: file read/write/edit, search, directory listing,
-   shell execution; confirmation prompts unless `--yolo`; workspace path
-   jail (agent confined to `--cwd`). The SSE parser already accumulates
-   tool-call fragments; execution is what's missing.
-4 **SSL Implement** secure base url connection needed in order to connect
-   to a baseURL. `ssl` is already in `net`, and `crypto` packages baked into 
-   ponyc.
-5. **Phase 4** — MCP client over stdio: connect to MCP servers (e.g. the
-   `mcp/` server in this repo), expose their tools to the model.
-6. **Phase 5** — session persistence in PostgreSQL via the local `aslasql`
+3. **Phase 3 (done)** — tools: file read/write/edit, search, directory
+   listing, shell execution; confirmation prompts (y/n/a) unless `--yolo`;
+   workspace path jail (agent confined to `--cwd`).
+4. **Phase 4 (done)** — MCP client over stdio: `--mcp PATH` spawns the
+   server, the initialize/tools-list handshake gates the first turn, and
+   the server's tools join the model's tool set under the `mcp__` prefix.
+   A server that fails to start degrades to built-ins with a visible
+   error. MCP tools are read-only fetchers, so they skip confirmations.
+5. **Phase 5** — session persistence in PostgreSQL via the local `aslasql`
    package (unix-socket conninfo), behind an opt-in flag. Nothing is
    cached by default: no session files, no response cache; the conversation
    lives in memory for the life of the process.
-
+6 **Phase 6** SSL Implement secure base url connection needed in order to connect
+   to a baseURL. `ssl` is already in `net`, and `crypto` packages baked into 
+   ponyc.
 Local packages in this repo (used by later phases, resolved with `-p`,
 never corral): `aslasql`, `dbquery`, `pgclient`, `ponypq`, `sqlgen`,
 `unix_socket`, `mcp`.
@@ -97,9 +123,18 @@ never corral): `aslasql`, `dbquery`, `pgclient`, `ponypq`, `sqlgen`,
 make test
 ```
 
-Covers the pure render package: text truncation/splitting at codepoint
-boundaries, word wrap (including UTF-8 and hard splits), input-line
-editing and history, and screen composition.
+Four suites, 30 tests:
+
+- **render** — text truncation/splitting at codepoint boundaries, word wrap
+  (including UTF-8 and hard splits), input-line editing and history, screen
+  composition.
+- **llm** — SSE parsing (split chunks, fragmented tool calls, malformed
+  input), request serialization, endpoint parsing.
+- **tools** — the workspace jail: lexical path resolution and escape
+  rejection, read/write/edit (including overwrite and ambiguous-match
+  rules), directory listing, recursive search.
+- **mcp** — `mcp__` naming, tools/list → OpenAI schema translation,
+  tools/call result text extraction, JSON-RPC error surfacing.
 
 ## For upgrades
   Check for baked packages `base64`, `binary_codec`, `cli`, `constrained_types`,
