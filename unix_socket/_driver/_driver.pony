@@ -24,6 +24,7 @@ use @memcpy[Pointer[None]](dst: Pointer[None] tag, src: Pointer[None] tag, n: US
 
 // ASIO readiness (epoll-backed on Linux)
 use @pony_asio_event_create[AsioEventID](
+  owner: AsioEventNotify,
   fd: U32,
   flags: U32,
   nsec: U64,
@@ -266,7 +267,7 @@ actor UnixSocket is AsioEventNotify
     if _fd < 0 then
       return
     end
-    _event = @pony_asio_event_create(_fd.u32(), flags, U64(0), true)
+    _event = @pony_asio_event_create(this, _fd.u32(), flags, U64(0), true)
     _monitoring = true
 
   fun ref _stop_monitoring() =>
