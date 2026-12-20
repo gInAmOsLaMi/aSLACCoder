@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build + test (Debian 13, pinned 0.78.2)
+    runs-on: ubuntu-latest
+    container:
+      image: debian:13
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install system build deps
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            build-essential clang git curl ca-certificates unzip \
+            libssl-dev libpq-dev libatomic1
+
+      - name: Install pinned ponyc (0.78.2 release, debian13)
+        # 0.78.2 is this project's runtime of record: the vendored drivers
+        # (ponypq, unix_socket) call pony_asio_event_create with the 5-arg
+        # signature that pre-#7780 runtimes expose. Do not bump past a
+        # pre-#7780 release without re-checking that FFI arity.
+        run: |
+          sh -c "$(curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/gInAmOsLaMi/ponyup/refs/heads/main/ponyup-init.sh)"
+          export PATH="$HOME/.local/share/ponyup/bin:$PATH"
+          ponyup update ponyc release 0.78.2
+          ponyup default x86_64-linux-debian13 2>/dev/null || true
+          echo "$HOME/.local/share/ponyup/bin" >> "$GITHUB_PATH"
+          ponyc --version
+
+      - name: Build (release)
+        run: make
+
+      - name: Test
+        run: make test
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v6
+        with:
+          name: aslaccoder-debian13-x86_64
+          path: build/aslaccoder
+          if-no-files-found: error

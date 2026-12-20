@@ -1,0 +1,41 @@
+name: Release
+
+on:
+  push:
+    tags: ["[0-9]*"]
+
+permissions:
+  contents: write
+
+jobs:
+  binary:
+    name: Build release binary (Debian 13)
+    runs-on: ubuntu-latest
+    container:
+      image: debian:13
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install system build deps
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            build-essential clang git curl ca-certificates unzip \
+            libssl-dev libpq-dev libatomic1
+
+      - name: Install pinned ponyc (0.78.2 release, debian13)
+        run: |
+          sh -c "$(curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/gInAmOsLaMi/ponyup/refs/heads/main/ponyup-init.sh)"
+          export PATH="$HOME/.local/share/ponyup/bin:$PATH"
+          ponyup update ponyc release 0.78.2
+          ponyup default x86_64-linux-debian13 2>/dev/null || true
+          echo "$HOME/.local/share/ponyup/bin" >> "$GITHUB_PATH"
+
+      - name: Build (release)
+        run: make
+
+      - name: Publish asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/aslaccoder
+          generate_release_notes: true
