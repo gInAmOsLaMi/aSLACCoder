@@ -128,6 +128,16 @@ Main ── parses args, builds the terminal stack, wires actors
    `--ca-bundle` PEM file. Verified against a local HTTPS server with a
    self-signed certificate: rejected without the bundle, full chat
    completion with it. `ssl` is in `net`; OpenSSL comes from the system.
+7. **Phase 7 (not started)** — session-management extensions on top of
+   Phase 5:
+   - **Session selection** — `--resume <id>` to continue a specific
+     session, plus a way to list/browse the stored sessions for a
+     workspace (id, created time, model, message count).
+   - **Session cleanup** — expiry or pruning of old sessions, so they
+     do not accumulate forever; a retention flag or age limit.
+   - **Schema migrations** — versioning for the `aslaccoder_sessions` /
+     `aslaccoder_messages` schema, so future changes upgrade existing
+     databases instead of relying on `CREATE TABLE IF NOT EXISTS` alone.
 Local packages in this repo (used by later phases, resolved with `-p`,
 never corral): `aslasql`, `dbquery`, `pgclient`, `ponypq`, `sqlgen`,
 `unix_socket`, `mcp`.
