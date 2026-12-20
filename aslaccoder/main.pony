@@ -1,0 +1,206 @@
+use "term"
+use "signals"
+use "constrained_types"
+
+actor Main
+  """
+  Command-line entry point: parse and validate configuration, then start
+  the TUI and the agent.
+  """
+  // Holding the SIGINT handler keeps it registered for the process
+  // lifetime; wait=true keeps the runtime alive until shutdown.
+  var _sigint: (SignalHandler | None) = None
+
+  new create(env: Env) =>
+    let args = env.args
+
+    if _has(args, "--help") or _has(args, "-h") then
+      _usage(env.out)
+      Exit(0)
+      return
+    end
+
+    if _has(args, "--version") then
+      env.out.print("aslaccoder 0.1.0 (phase 1)")
+      Exit(0)
+      return
+    end
+
+    match _parse(args)
+    | let config: Config val =>
+      _start(env, config)
+    | let msg: String val =>
+      _Stderr.print(("error: ").add(msg))
+      _usage(env.out)
+      Exit(2)
+    end
+
+  fun ref _start(env: Env, config: Config) =>
+    let tui = Tui(env.out, config)
+    let signal_auth = SignalAuth(env.root)
+    let term_auth = TerminalAuth(env.root)
+
+    // Decode stdin keystroke-by-keystroke, including escape sequences.
+    // ANSITerm restores the terminal mode when disposed.
+    let term =
+      ANSITerm(
+        signal_auth,
+        term_auth,
+        TuiInput(tui),
+        env.input)
+
+    // Feed stdin chunks into the decoder.
+    env.input(recover _StdinFeed(term, tui) end, 256)
+
+    // Ctrl-C: restore the terminal and exit.
+    match MakeHandleableSignal(Sig.int())
+    | let sig: HandleableSignal =>
+      _sigint =
+        SignalHandler(
+          signal_auth,
+          recover _SigIntNotify(tui) end,
+          sig,
+          true)
+    | let _: ValidationFailure =>
+      // SIGINT is whitelisted on every platform where this compiles.
+      _Unreachable()
+    end
+
+    let agent = Agent(config, tui)
+    tui.start(term, agent)
+
+  fun ref _parse(args: Array[String] val): (Config val | String val) =>
+    var base_url: String val = "http://localhost:11434/v1"
+    var model: String val = ""
+    var api_key: (String val | None) = None
+    var cwd: String val = ""
+    var auto_approve = false
+    var i: USize = 1
+
+    while i < args.size() do
+      match _get(args, i)
+      | let arg: String val =>
+        match arg
+        | "--base-url" =>
+          match _value(args, i + 1)
+          | let v: String val =>
+            base_url = v
+            i = i + 1
+          | None =>
+            return "--base-url requires a value"
+          end
+        | "--model" =>
+          match _value(args, i + 1)
+          | let v: String val =>
+            model = v
+            i = i + 1
+          | None =>
+            return "--model requires a value"
+          end
+        | "--api-key" =>
+          match _value(args, i + 1)
+          | let v: String val =>
+            api_key = v
+            i = i + 1
+          | None =>
+            return "--api-key requires a value"
+          end
+        | "--cwd" =>
+          match _value(args, i + 1)
+          | let v: String val =>
+            cwd = v
+            i = i + 1
+          | None =>
+            return "--cwd requires a value"
+          end
+        | "--yolo" =>
+          auto_approve = true
+        else
+          return ("unrecognized argument: ").add(arg)
+        end
+      | None =>
+        break
+      end
+      i = i + 1
+    end
+
+    if base_url.size() == 0 then
+      return "--base-url must not be empty"
+    end
+
+    Config(base_url, model, api_key, cwd, auto_approve)
+
+  fun ref _get(args: Array[String] val, i: USize): (String val | None) =>
+    if i < args.size() then
+      try
+        args(i)?
+      else
+        None
+      end
+    else
+      None
+    end
+
+  fun ref _value(args: Array[String] val, i: USize): (String val | None) =>
+    """
+    The value at i, if present and not another flag.
+    """
+    match _get(args, i)
+    | let v: String val =>
+      if v.size() > 0 then
+        try
+          // 0x2D is '-': a value that starts with '-' is another flag.
+          if v(0)? != 0x2D then
+            v
+          else
+            None
+          end
+        else
+          None
+        end
+      else
+        None
+      end
+    | None =>
+      None
+    end
+
+  fun ref _has(args: Array[String] val, flag: String val): Bool =>
+    for a in args.values() do
+      if a == flag then
+        return true
+      end
+    end
+    false
+
+  fun ref _usage(out: OutStream) =>
+    out.print("usage: aslaccoder [options]")
+    out.print("")
+    out.print("options:")
+    out.print("  --base-url URL   OpenAI-compatible API base URL")
+    out.print("                   (default: http://localhost:11434/v1)")
+    out.print("  --model NAME     model name")
+    out.print("  --api-key KEY    API key")
+    out.print("  --cwd DIR        project directory the agent works in")
+    out.print("  --yolo           skip confirmation prompts (not recommended)")
+    out.print("  -h, --help       show this help")
+    out.print("  --version        show version")
+
+
+primitive _Stderr
+  fun print(msg: String) =>
+    @fprintf(@pony_os_stderr(), "%s\n".cstring(), msg.cstring())
+
+
+class _SigIntNotify is SignalNotify
+  """
+  Quit on Ctrl-C.
+  """
+  let _tui: Tui tag
+
+  new create(tui: Tui tag) =>
+    _tui = tui
+
+  fun apply(times: U32): Bool =>
+    _tui.request_quit()
+    true

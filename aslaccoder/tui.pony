@@ -1,0 +1,213 @@
+use "term"
+use "render"
+
+actor Tui
+  """
+  Owns the screen: conversation view, input line, and terminal lifecycle.
+
+  State lives here; rendering is delegated to the pure render package.
+  Input arrives as decoded events from TuiInput, which ANSITerm owns.
+  Main constructs the terminal and calls start() once every piece exists.
+  """
+  let _out: OutStream
+  let _config: Config
+  let _items: Array[RenderItem] = Array[RenderItem]
+  let _input: InputLine = InputLine
+  var _term: (ANSITerm tag | None) = None
+  var _agent: (Agent tag | None) = None
+  var _status: String = ""
+  var _rows: USize = 24
+  var _cols: USize = 80
+  var _scroll: USize = 0
+  var _streaming: Bool = false
+  var _stream_text: String ref = String
+
+  new create(out: OutStream, config: Config) =>
+    _out = out
+    _config = config
+    _welcome()
+    _render()
+
+  be start(term: ANSITerm tag, agent: Agent tag) =>
+    _term = term
+    _agent = agent
+
+  // --- Agent updates ---
+
+  be agent_delta(text: String iso) =>
+    """
+    Append a streaming chunk of the assistant's current turn.
+    """
+    if not _streaming then
+      _streaming = true
+      _stream_text = String
+    end
+    _stream_text.append(consume text)
+    _render()
+
+  be agent_done() =>
+    """
+    Finalize the assistant's current turn.
+    """
+    if _streaming then
+      let finished = _stream_text = String
+      _items.push(RenderItem("agent", ANSI.green(), finished.clone()))
+      _streaming = false
+    end
+    _render()
+
+  be set_status(text: String) =>
+    _status = text
+    _render()
+
+  be show_error(text: String) =>
+    _items.push(RenderItem("error", ANSI.red(), text.clone()))
+    _scroll = 0
+    _render()
+
+  // --- Decoded input events (from TuiInput) ---
+
+  be input_codepoint(cp: U32) =>
+    _input.insert(cp)
+    _scroll = 0
+    _render()
+
+  be key_enter() =>
+    let text = _input.submit()
+    let stripped = text.clone()
+    stripped.strip()
+    if stripped.codepoints() > 0 then
+      _items.push(RenderItem("you", ANSI.cyan(), text.clone()))
+      _scroll = 0
+      match _agent
+      | let a: Agent tag =>
+        a.user_input(text)
+      end
+    end
+    _render()
+
+  be key_backspace() =>
+    _input.backspace()
+    _render()
+
+  be key_delete() =>
+    _input.delete_forward()
+    _render()
+
+  be key_left() =>
+    _input.move_left()
+    _render()
+
+  be key_right() =>
+    _input.move_right()
+    _render()
+
+  be key_home() =>
+    _input.move_home()
+    _render()
+
+  be key_end() =>
+    _input.move_end()
+    _render()
+
+  be key_up() =>
+    if _input.history_prev() then
+      _render()
+    end
+
+  be key_down() =>
+    if _input.history_next() then
+      _render()
+    end
+
+  be key_page_up() =>
+    _scroll = _scroll + _page_size()
+    _render()
+
+  be key_page_down() =>
+    if _scroll > 0 then
+      _scroll = _scroll - _page_size()
+    end
+    _render()
+
+  be key_tab() =>
+    // Completion arrives with the tools phase.
+    None
+
+  be resize(rows: U16, cols: U16) =>
+    // A non-tty stdin can report 0x0 from a failed size query; keep the
+    // current size in that case.
+    if (rows >= 3) and (cols >= 8) then
+      _rows = rows.usize()
+      _cols = cols.usize()
+      _render()
+    end
+
+  be stdin_closed() =>
+    _quit()
+
+  be request_quit() =>
+    _quit()
+
+  fun ref _page_size(): USize =>
+    let h = if _rows > 2 then _rows - 2 else 1 end
+    if h > 1 then h - 1 else 1 end
+
+  fun ref _welcome() =>
+    _items.push(
+      RenderItem(
+        "",
+        ANSI.grey(),
+        "aSLACCoder — phase 1: TUI core with a mock agent.\nType a message and press Enter. Up/Down browse history, PageUp/PageDown scroll. Ctrl-C quits."))
+
+  fun ref _render() =>
+    let items =
+      if _streaming then
+        let all = Array[RenderItem](_items.size() + 1)
+        for it in _items.values() do
+          all.push(it)
+        end
+        all.push(RenderItem("agent", ANSI.green(), _stream_text.clone()))
+        all
+      else
+        _items
+      end
+
+    _out.write(
+      Render.screen(
+        items,
+        _input.text(),
+        _input.cursor(),
+        _status,
+        _scroll,
+        _rows,
+        _cols,
+        "aSLACCoder · ".add(_config.model)))
+    _out.flush()
+
+  fun ref _quit() =>
+    // Restore the terminal before leaving; a stuck raw-mode terminal is
+    // worse than an abrupt exit.
+    match _term
+    | let t: ANSITerm tag => t.dispose()
+    end
+    Exit(0)
+
+
+class _StdinFeed is InputNotify
+  """
+  Routes stdin chunks into the ANSI decoder and reports stdin EOF, so the
+  TUI can restore the terminal before the process goes away.
+  """
+  let _term: ANSITerm tag
+  let _tui: Tui tag
+
+  new create(term: ANSITerm tag, tui: Tui tag) =>
+    _term = term
+    _tui = tui
+
+  fun ref apply(data: Array[U8] iso) =>
+    _term.apply(consume data)
+
+  fun ref dispose() =>
+    _tui.stdin_closed()

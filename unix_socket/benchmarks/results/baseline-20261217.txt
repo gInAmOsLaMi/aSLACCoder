@@ -1,0 +1,8 @@
+Benchmark results will have their mean and median adjusted for overhead.
+You may disable this with --noadjust.
+
+[1mBenchmark                                   mean            median   deviation  iterations[0m
+unix_socket/copy_64B                       56 ns             56 ns      ±4.00%     2000000
+unix_socket/copy_1KiB                      94 ns             93 ns      ±3.25%     1000000
+unix_socket/copy_64KiB                   5945 ns           5926 ns      ±2.14%       30000
+unix_socket/copy_over_request              56 ns             55 ns      ±2.02%     2000000

@@ -1,0 +1,8 @@
+Benchmark results will have their mean and median adjusted for overhead.
+You may disable this with --noadjust.
+
+[1mBenchmark                                   mean            median   deviation  iterations[0m
+ponypq/row_count_100                        2 ns              2 ns      ±1.55%     5000000
+ponypq/column_name                         12 ns             12 ns      ±4.05%     5000000
+ponypq/cell_string_50x3                  1053 ns           1052 ns      ±1.01%      200000
+ponypq/cell_string_null_50                285 ns            282 ns      ±3.94%      500000

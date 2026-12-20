@@ -1,0 +1,10 @@
+Benchmark results will have their mean and median adjusted for overhead.
+You may disable this with --noadjust.
+
+[1mBenchmark                                   mean            median   deviation  iterations[0m
+sqlgen/csv_to_sql_plain_1000           703745 ns         703965 ns      ±5.28%         200
+sqlgen/csv_to_sql_quoted_1000          701370 ns         704122 ns      ±4.07%         200
+sqlgen/csv_to_sql_batch_10             767654 ns         771096 ns      ±3.15%         200
+sqlgen/json_to_sql_objects_500        2023328 ns        2028396 ns      ±3.22%         100
+sqlgen/json_to_sql_arrays_500         1116072 ns        1112227 ns      ±5.54%         100
+sqlgen/csv_to_sql_batch_5000          4051051 ns        3949089 ns     ±11.56%          30
