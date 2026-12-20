@@ -11,6 +11,7 @@ use "cincludedir:/usr/include/postgresql"
 
 // Nonblocking connection
 use @pq_connect_start[Pointer[None]](conninfo: Pointer[U8] tag)
+use @pq_set_silent_notices[None](conn: Pointer[None])
 use @pq_connect_poll[I32](conn: Pointer[None])
 use @pq_status[I32](conn: Pointer[None])
 use @pq_setnonblocking[I32](conn: Pointer[None], arg: I32)
@@ -61,6 +62,7 @@ use @pq_cancel_finish[None](cancel: Pointer[None])
 // String helpers from libc
 use @strlen[USize](s: Pointer[U8] tag)
 use @memcpy[Pointer[None]](dst: Pointer[None] tag, src: Pointer[None] tag, n: USize)
+
 
 // ASIO readiness (epoll-backed on Linux)
 use @pony_asio_event_create[AsioEventID](
@@ -221,6 +223,11 @@ actor PqConnection is AsioEventNotify
   var _connect_notify: (ConnectCallback tag | None) = None
   var _query_notify: (QueryCallback tag | None) = None
   var _cancel: Pointer[None] = Pointer[None]
+  // Queries that arrived while one was in flight. libpq rejects a second
+  // send until the first command's results are consumed, so these wait
+  // their turn and start when the in-flight one completes.
+  var _pending: Array[(String val, QueryCallback tag)] = Array[
+    (String val, QueryCallback tag)]
 
   new create() =>
     None
@@ -249,6 +256,10 @@ actor PqConnection is AsioEventNotify
       notify.on_connect(false, "PQconnectStart returned NULL")
       return
     end
+
+    // Notices (e.g. "relation already exists") go to stderr by default;
+    // silence them for the life of the connection.
+    @pq_set_silent_notices(_conn)
 
     // PQconnectStart can return a non-null handle that is already CONNECTION_BAD
     // (for example an invalid conninfo). Fail immediately instead of polling a
@@ -281,6 +292,17 @@ actor PqConnection is AsioEventNotify
       return
     end
 
+    match _query_notify
+    | None =>
+      _begin_query(sql, notify)
+    | let queued: QueryCallback tag =>
+      // A command is in flight; its results are not consumed yet. Queue
+      // this one — it starts when the in-flight command completes.
+      let sql_val: String val = sql.clone()
+      _pending.push((sql_val, queued))
+    end
+
+  fun ref _begin_query(sql: String, notify: QueryCallback tag) =>
     _query_notify = notify
     let sent = @pq_send_query(_conn, sql.cstring())
     if sent == 0 then
@@ -297,6 +319,10 @@ actor PqConnection is AsioEventNotify
     // Flush output, then wait for the server response via readiness.
     @pq_flush(_conn)
     _start_readiness(false)
+    // The response may already be buffered when the event is registered;
+    // an edge-triggered event does not report a level that was set before
+    // registration. Run one pump pass immediately.
+    _consume_and_collect()
 
   // Cancel an in-progress query through a nonblocking cancel connection.
   be cancel(notify: ErrorCallback tag) =>
@@ -403,18 +429,26 @@ actor PqConnection is AsioEventNotify
     end
 
     @pq_consume_input(_conn)
-
-    // Still waiting for the server to finish the command: keep watching the
-    // socket so the next readable event resumes collection.
     if @pq_is_busy(_conn) == 1 then
+      // The command is incomplete. Watch for the next readable edge, then
+      // close the re-arm race: bytes that arrived while the event was
+      // being replaced are pulled in by the consume below, and if the
+      // command completed meanwhile, it is delivered without waiting for
+      // an edge that may never come.
       _start_readiness(false)
+      @pq_consume_input(_conn)
+      if @pq_is_busy(_conn) == 0 then
+        _drain_and_deliver()
+      end
       return
     end
+    _drain_and_deliver()
 
-    // PQgetResult returns a sequence of results terminated by a null pointer.
-    // Drain the whole sequence, keeping the first non-null result, so the
-    // connection is left idle and a follow-up query is not rejected with
-    // "another command is already in progress".
+  fun ref _drain_and_deliver() =>
+    // PQgetResult returns a sequence of results terminated by a null
+    // pointer. Drain the whole sequence, keeping the first non-null
+    // result, so the connection is left idle and a follow-up query is
+    // not rejected with "another command is already in progress".
     var qr: (QueryResult iso | None) = None
     var res = @pq_get_result(_conn)
     while not res.is_null() do
@@ -437,6 +471,15 @@ actor PqConnection is AsioEventNotify
     | None =>
       // Command complete with no result; keep watching for a follow-up.
       _start_readiness(false)
+    end
+
+    // The command that owned this connection is complete. Start the next
+    // queued query, if one waited.
+    if _pending.size() > 0 then
+      try
+        let entry = _pending.shift()?
+        _begin_query(entry._1, entry._2)
+      end
     end
 
   // ASIO event callback. Drives the connect or query state machine.
@@ -583,3 +626,4 @@ actor PqConnection is AsioEventNotify
       return ""
     end
     CStringUtil.copy(@pq_result_error_message(res))
+

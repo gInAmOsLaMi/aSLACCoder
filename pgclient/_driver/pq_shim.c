@@ -218,3 +218,17 @@ char *pq_cancel_error_message_copy(const void *cancel) {
 void pq_cancel_finish(void *cancel) {
   if (cancel) PQcancelFinish((PGcancelConn *)cancel);
 }
+/*
+ * Silence libpq's default notice processor, which writes NOTICE messages
+ * (e.g. "relation already exists, skipping") straight to stderr. A TUI
+ * owns the screen; stray driver output would corrupt it.
+ */
+static void pq_silent_notice(void *arg, const char *message) {
+  (void)arg;
+  (void)message;
+}
+
+void pq_set_silent_notices(void *conn) {
+  if (!conn) return;
+  PQsetNoticeProcessor((PGconn *)conn, pq_silent_notice, NULL);
+}
