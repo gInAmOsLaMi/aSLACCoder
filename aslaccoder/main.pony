@@ -1,4 +1,5 @@
 use "appconfig"
+use "cli"
 use "term"
 use "signals"
 use "constrained_types"
@@ -49,21 +50,84 @@ actor Main
   var _sigint: (SignalHandler | None) = None
 
   new create(env: Env) =>
-    let args = env.args
+    let cs =
+      try
+        CommandSpec.leaf(
+          "aslaccoder",
+          "Terminal AI coding agent: TUI chat, tools, MCP, session persistence",
+          [
+            OptionSpec.string(
+              "base-url",
+              "OpenAI-compatible API base URL"
+                + " (default: http://localhost:11434/v1)" where default' = "")?
+            OptionSpec.string("model", "model name" where default' = "")?
+            OptionSpec.string("api-key", "API key" where default' = "")?
+            OptionSpec.string(
+              "cwd",
+              "project directory the agent works in" where default' = "")?
+            OptionSpec.bool(
+              "yolo",
+              "skip confirmation prompts (not recommended)" where default' = false)?
+            OptionSpec.string(
+              "mcp",
+              "MCP server binary to spawn over stdio;"
+                + " its tools are offered under the mcp__ prefix" where default' = "")?
+            OptionSpec.string(
+              "db-url",
+              "libpq conninfo; enables session persistence in PostgreSQL"
+                + " (PGPASSWORD/.pgpass work)" where default' = "")?
+            OptionSpec.string(
+              "import",
+              "batch-import exported opencode sessions from PATH"
+                + " (file or directory of *.json), brain-only;"
+                + " requires --db-url; exits after the report" where default' = "")?
+            OptionSpec.bool(
+              "resume",
+              "with --db-url: restore the most recent session"
+                + " for this workspace" where default' = false)?
+            OptionSpec.string(
+              "ca-bundle",
+              "trust only this CA bundle for https base URLs"
+                + " (default: the system trust store)" where default' = "")?
+            OptionSpec.bool(
+              "version",
+              "print the version and exit" where default' = false)?
+          ])?
+          .> add_help()?
+      else
+        env.err.print("aslaccoder: internal command-spec error")
+        env.exitcode(1)
+        return
+      end
 
-    if _has(args, "--help") or _has(args, "-h") then
-      _usage(env.out)
-      Exit(0)
+    let cmd =
+      match CommandParser(cs).parse(env.args, env.vars)
+      | let c: Command => c
+      | let ch: CommandHelp =>
+        // No Exit here: returning lets the runtime drain buffered
+        // stdout first. Exit(0) races the IO actor and can drop output.
+        ch.print_help(env.out)
+        return
+      | let se: SyntaxError =>
+        env.out.print(se.string())
+        env.exitcode(1)
+        return
+      end
+
+    if cmd.option("version").bool() then
+      env.out.print("aslaccoder 0.7.2 (cli flag parsing)")
       return
     end
 
-    if _has(args, "--version") then
-      env.out.print("aslaccoder 0.6.0 (phase 6: TLS for base URLs)")
-      Exit(0)
+    // Import mode: --import <path> batch-imports exported opencode
+    // sessions (brain-only) into the store and exits — no TUI.
+    let import_path = cmd.option("import").string()
+    if import_path.size() > 0 then
+      _run_import(env, import_path, _some(cmd.option("db-url").string()))
       return
     end
 
-    match _parse(args, env)
+    match _config(cmd, env)
     | let config: Config val =>
       // Validate the endpoint before any actor starts; actor
       // constructors cannot fail.
@@ -73,11 +137,13 @@ actor Main
       | let err: String val =>
         _Stderr.print(("error: ").add(err))
         Exit(2)
+        return
       end
     | let msg: String val =>
       _Stderr.print(("error: ").add(msg))
-      _usage(env.out)
+      _Stderr.print("run 'aslaccoder --help' for the options")
       Exit(2)
+      return
     end
 
   fun ref _start(env: Env, config: Config, endpoint: LlmEndpoint val) =>
@@ -87,9 +153,9 @@ actor Main
       return
     end
 
-    let tui = Tui(env.out, config)
-    let signal_auth = SignalAuth(env.root)
     let term_auth = TerminalAuth(env.root)
+    let tui = Tui(env.out, config, term_auth)
+    let signal_auth = SignalAuth(env.root)
 
     // Decode stdin keystroke-by-keystroke, including escape sequences.
     // ANSITerm restores the terminal mode when disposed.
@@ -187,96 +253,120 @@ actor Main
     end
     tui.start(term, agent)
 
-  fun ref _parse(
+  fun ref _flag_value(
     args: Array[String] val,
-    env: Env)
-    : (Config val | String val)
+    flag: String val)
+    : (String val | None)
     =>
-    // Command-line values: None means "not given" — the config file and
-    // the built-in defaults fill the gaps.
-    var base_url: (String val | None) = None
-    var model: (String val | None) = None
-    var api_key: (String val | None) = None
-    var cwd: (String val | None) = None
-    var auto_approve = false
-    var mcp_path: (String val | None) = None
-    var db_url: (String val | None) = None
-    var resume = false
-    var ca_bundle: (String val | None) = None
-    var i: USize = 1
-
-    while i < args.size() do
-      match _get(args, i)
-      | let arg: String val =>
-        match arg
-        | "--base-url" =>
-          match _value(args, i + 1)
-          | let v: String val =>
-            base_url = v
-            i = i + 1
-          | None =>
-            return "--base-url requires a value"
+    """
+    The value following `flag`, or None when the flag is absent.
+    """
+    var i: USize = 0
+    var result: (String val | None) = None
+    var found = false
+    while (i < args.size()) and not found do
+      try
+        if args(i)? == flag then
+          found = true
+          if (i + 1) < args.size() then
+            try
+              result = args(i + 1)?
+            end
           end
-        | "--model" =>
-          match _value(args, i + 1)
-          | let v: String val =>
-            model = v
-            i = i + 1
-          | None =>
-            return "--model requires a value"
-          end
-        | "--api-key" =>
-          match _value(args, i + 1)
-          | let v: String val =>
-            api_key = v
-            i = i + 1
-          | None =>
-            return "--api-key requires a value"
-          end
-        | "--cwd" =>
-          match _value(args, i + 1)
-          | let v: String val =>
-            cwd = v
-            i = i + 1
-          | None =>
-            return "--cwd requires a value"
-          end
-        | "--yolo" =>
-          auto_approve = true
-        | "--mcp" =>
-          match _value(args, i + 1)
-          | let v: String val =>
-            mcp_path = v
-            i = i + 1
-          | None =>
-            return "--mcp requires a value (path to the server binary)"
-          end
-        | "--db-url" =>
-          match _value(args, i + 1)
-          | let v: String val =>
-            db_url = v
-            i = i + 1
-          | None =>
-            return "--db-url requires a value (libpq conninfo)"
-          end
-        | "--resume" =>
-          resume = true
-        | "--ca-bundle" =>
-          match _value(args, i + 1)
-          | let v: String val =>
-            ca_bundle = v
-            i = i + 1
-          | None =>
-            return "--ca-bundle requires a value (PEM file)"
-          end
-        else
-          return ("unrecognized argument: ").add(arg)
         end
-      | None =>
-        break
       end
       i = i + 1
     end
+    if found then
+      result
+    else
+      None
+    end
+
+  fun ref _run_import(
+    env: Env,
+    path: String val,
+    db_url: (String val | None))
+    =>
+    """
+    Batch import mode: needs --db-url; enumerates the export files;
+    hands them to the SessionImporter, which reports and exits.
+    """
+    match db_url
+    | None =>
+      env.out.print("error: --import requires --db-url")
+      // Natural exit with the code set: env.out is buffered and Exit
+      // would race the write.
+      env.exitcode(2)
+      return
+    | let url: String val =>
+      let files = _collect_json_files(env, path)
+      if files.size() == 0 then
+        env.out.print(("error: no session JSON files at ").add(path))
+        env.exitcode(2)
+        return
+      end
+      env.out.print(
+        ("importing ").add(files.size().string()).add(" session export(s)..."))
+      SessionImporter(env.root, env.out, url, files)
+    end
+
+  fun ref _collect_json_files(
+    env: Env,
+    path: String val)
+    : Array[String val] val
+    =>
+    let auth = FileAuth(env.root)
+    let fp = FilePath(auth, path)
+    let out = Array[String val]
+    if fp.exists() then
+      let is_dir: Bool =
+        try
+          FileInfo(fp)?.directory
+        else
+          false
+        end
+      if is_dir then
+        try
+          with dir = Directory(fp)? do
+            for e in dir.entries()?.values() do
+              if _ends_with_json(e) then
+                let joined = String
+                joined.append(path)
+                joined.push('/')
+                joined.append(e)
+                out.push(joined.clone())
+              end
+            end
+          end
+        end
+      else
+        out.push(path)
+      end
+    end
+    out.clone()
+
+  fun ref _ends_with_json(name: String box): Bool =>
+    if name.size() < 6 then
+      return false
+    end
+    name.at(".json", (name.size() - 5).isize()) or
+      name.at(".JSON", (name.size() - 5).isize())
+
+  fun ref _config(cmd: Command, env: Env): (Config val | String val) =>
+    // Command-line values: the cli package's absent default is the
+    // empty string; _some turns it into None — empty counts as absent,
+    // like the config file's values. The file and the built-in defaults
+    // fill the gaps.
+    let base_url = _some(cmd.option("base-url").string())
+    let model = _some(cmd.option("model").string())
+    let api_key = _some(cmd.option("api-key").string())
+    let cwd = _some(cmd.option("cwd").string())
+    let auto_approve = cmd.option("yolo").bool()
+    let mcp_path = _some(cmd.option("mcp").string())
+    let db_url = _some(cmd.option("db-url").string())
+    let resume = cmd.option("resume").bool()
+    let ca_bundle = _some(cmd.option("ca-bundle").string())
 
     // The config file fills the gaps: flags win, then the file, then the
     // built-in defaults. Empty file values count as absent.
@@ -360,71 +450,19 @@ actor Main
       None
     end
 
-  fun ref _get(args: Array[String] val, i: USize): (String val | None) =>
-    if i < args.size() then
-      try
-        args(i)?
-      else
-        None
-      end
+  fun ref _some(s: String box): (String val | None) =>
+    """
+    A non-empty option value as Some; the cli package's empty default
+    for absent options becomes None — empty counts as absent, like the
+    config file's values.
+    """
+    if s.size() > 0 then
+      let v = String
+      v.append(s)
+      v.clone()
     else
       None
     end
-
-  fun ref _value(args: Array[String] val, i: USize): (String val | None) =>
-    """
-    The value at i, if present and not another flag.
-    """
-    match _get(args, i)
-    | let v: String val =>
-      if v.size() > 0 then
-        try
-          // 0x2D is '-': a value that starts with '-' is another flag.
-          if v(0)? != 0x2D then
-            v
-          else
-            None
-          end
-        else
-          None
-        end
-      else
-        None
-      end
-    | None =>
-      None
-    end
-
-  fun ref _has(args: Array[String] val, flag: String val): Bool =>
-    for a in args.values() do
-      if a == flag then
-        return true
-      end
-    end
-    false
-
-  fun ref _usage(out: OutStream) =>
-    out.print("usage: aslaccoder [options]")
-    out.print("")
-    out.print("options:")
-    out.print("  --base-url URL   OpenAI-compatible API base URL")
-    out.print("                   (default: http://localhost:11434/v1)")
-    out.print("  --model NAME     model name")
-    out.print("  --api-key KEY    API key")
-    out.print("  --cwd DIR        project directory the agent works in")
-    out.print("  --yolo           skip confirmation prompts (not recommended)")
-    out.print("  --mcp PATH       MCP server binary to spawn over stdio;")
-    out.print("                   its tools are offered under the mcp__ prefix")
-    out.print("  --db-url CONNINFO")
-    out.print("                   libpq conninfo; enables session persistence")
-    out.print("                   in PostgreSQL (e.g. \"host=/var/run/postgresql")
-    out.print("                   user=me dbname=mydb\"; PGPASSWORD/.pgpass work)")
-    out.print("  --resume         with --db-url: restore the most recent")
-    out.print("                   session for this workspace")
-    out.print("  --ca-bundle PEM  trust only this CA bundle for https base")
-    out.print("                   URLs (default: the system trust store)")
-    out.print("  -h, --help       show this help")
-    out.print("  --version        show version")
 
 
 primitive _Stderr
