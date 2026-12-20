@@ -64,6 +64,7 @@ use @memcpy[Pointer[None]](dst: Pointer[None] tag, src: Pointer[None] tag, n: US
 
 // ASIO readiness (epoll-backed on Linux)
 use @pony_asio_event_create[AsioEventID](
+  owner: AsioEventNotify,
   fd: U32,
   flags: U32,
   nsec: U64,
@@ -472,7 +473,7 @@ actor PqConnection is AsioEventNotify
       return
     end
     let flags = AsioEvent.read_write()
-    _event = @pony_asio_event_create(fd.u32(), flags, U64(0), true)
+    _event = @pony_asio_event_create(this, fd.u32(), flags, U64(0), true)
     _monitoring = true
 
   // Register the connection socket with Pony ASIO for readiness.
@@ -490,7 +491,7 @@ actor PqConnection is AsioEventNotify
     let flags = if writable then AsioEvent.write() else AsioEvent.read() end
     // noisy=true so the event fires even when the readiness state does not
     // change between polls; matches the runtime's own stdin registration.
-    _event = @pony_asio_event_create(fd.u32(), flags, U64(0), true)
+    _event = @pony_asio_event_create(this, fd.u32(), flags, U64(0), true)
     _monitoring = true
 
   fun ref _stop_monitoring() =>
