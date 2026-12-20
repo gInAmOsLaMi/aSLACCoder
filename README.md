@@ -2,13 +2,15 @@
 
 A terminal AI coding agent written in Pony.
 
-**Status: phase 5** — tools, workspace jail, confirmations, MCP, and
-opt-in session persistence. The agent reads/writes/edits files, searches,
-lists, and runs shell commands inside a `--cwd` jail (mutating tools ask
-first, unless `--yolo`), drives any MCP server over stdio — its tools join
-the model's tool set under the `mcp__` prefix — and, with `--db-url`,
-persists the conversation in PostgreSQL and restores it with `--resume`.
-Nothing touches the database unless `--db-url` is given; by default the
+**Status: phase 6 — complete.** Tools, workspace jail, confirmations,
+MCP, opt-in session persistence in PostgreSQL, and TLS for https base
+URLs (system trust store by default, `--ca-bundle` for custom CAs).
+The agent reads/writes/edits files, searches, lists, and runs shell
+commands inside a `--cwd` jail (mutating tools ask first, unless
+`--yolo`), drives any MCP server over stdio — its tools join the model's
+tool set under the `mcp__` prefix — and, with `--db-url`, persists the
+conversation in PostgreSQL and restores it with `--resume`. Nothing
+touches the database unless `--db-url` is given; by default the
 conversation lives in memory for the life of the process.
 
 ## Build
@@ -52,6 +54,7 @@ the project root. TLS uses OpenSSL 3.x by default; override with
 | `--mcp` | path to an MCP server binary; spawned over stdio, its tools are offered to the model |
 | `--db-url` | libpq conninfo; enables session persistence in PostgreSQL (`PGPASSWORD`/`.pgpass` work) |
 | `--resume` | with `--db-url`: restore the most recent session for this workspace |
+| `--ca-bundle` | PEM file to trust for https base URLs (default: the system trust store) |
 
 In the TUI: type and press Enter to send; Up/Down browse input history;
 PageUp/PageDown scroll the conversation; Esc cancels the in-flight turn;
@@ -120,9 +123,11 @@ Main ── parses args, builds the terminal stack, wires actors
    Nothing is cached by default: no session files, no response cache; the
    conversation lives in memory for the life of the process. A failed
    handshake degrades to memory-only with one visible error.
-6 **Phase 6** SSL Implement secure base url connection needed in order to connect
-   to a baseURL. `ssl` is already in `net`, and `crypto` packages baked into 
-   ponyc.
+6 **Phase 6 (done)** — TLS for https base URLs. The client carries a
+   configured `SSLContext`: the system trust store by default, or a
+   `--ca-bundle` PEM file. Verified against a local HTTPS server with a
+   self-signed certificate: rejected without the bundle, full chat
+   completion with it. `ssl` is in `net`; OpenSSL comes from the system.
 Local packages in this repo (used by later phases, resolved with `-p`,
 never corral): `aslasql`, `dbquery`, `pgclient`, `ponypq`, `sqlgen`,
 `unix_socket`, `mcp`.
@@ -133,7 +138,7 @@ never corral): `aslasql`, `dbquery`, `pgclient`, `ponypq`, `sqlgen`,
 make test
 ```
 
-Four suites, 30 tests:
+Five suites, 32 tests:
 
 - **render** — text truncation/splitting at codepoint boundaries, word wrap
   (including UTF-8 and hard splits), input-line editing and history, screen
@@ -145,6 +150,7 @@ Four suites, 30 tests:
   rules), directory listing, recursive search.
 - **mcp** — `mcp__` naming, tools/list → OpenAI schema translation,
   tools/call result text extraction, JSON-RPC error surfacing.
+- **sessions** — tool-call JSON codec round-trips and garbage handling.
 
 ## For upgrades
   Check for baked packages `base64`, `binary_codec`, `cli`, `constrained_types`,

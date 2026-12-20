@@ -8,6 +8,36 @@ use "net"
 use "sessions"
 use "tools"
 
+primitive SSLContexts
+  """
+  TLS trust configuration for https base URLs.
+
+  The system store by default; a --ca-bundle PEM file when given (a
+  bundle that fails to load is a startup error — the user asked for it
+  explicitly). The system store failing to load falls back to an
+  unconfigured context: http keeps working, and https reports a TLS
+  error at connect time rather than crashing at startup.
+  """
+  fun system(): SSLContext val =>
+    try
+      recover
+        SSLContext
+          .> set_default_verify_paths()?
+      end
+    else
+      recover SSLContext end
+    end
+
+  fun bundle(auth: FileAuth, path: String val): (SSLContext val | None) =>
+    try
+      recover
+        SSLContext
+          .> set_authority(FilePath(auth, path))?
+      end
+    else
+      None
+    end
+
 actor Main
   """
   Command-line entry point: parse and validate configuration, then start
@@ -27,7 +57,7 @@ actor Main
     end
 
     if _has(args, "--version") then
-      env.out.print("aslaccoder 0.5.0 (phase 5: session persistence)")
+      env.out.print("aslaccoder 0.6.0 (phase 6: TLS for base URLs)")
       Exit(0)
       return
     end
@@ -87,16 +117,37 @@ actor Main
     end
 
     let agent = Agent(config, tui, endpoint, env.root)
-    // Main holds the agent's tag, so it can build the client with the
-    // agent as its streaming notify; the client lives as long as the app.
-    let client =
-      LlmClient(
-        TCPConnectAuth(env.root),
-        agent,
-        endpoint,
-        config.model,
-        config.api_key)
-    agent.attach(client)
+    // The TLS trust store: --ca-bundle when given (a load failure is a
+    // startup error), the system store otherwise.
+    let ssl_ctx: (SSLContext val | None) =
+      match config.ca_bundle
+      | let p: String val =>
+        SSLContexts.bundle(FileAuth(env.root), p)
+      | None =>
+        SSLContexts.system()
+      end
+    match ssl_ctx
+    | let ctx: SSLContext val =>
+      // Main holds the agent's tag, so it can build the client with the
+      // agent as its streaming notify; the client lives as long as the app.
+      let client =
+        LlmClient(
+          TCPConnectAuth(env.root),
+          ctx,
+          agent,
+          endpoint,
+          config.model,
+          config.api_key)
+      agent.attach(client)
+    | None =>
+      let p: String val =
+        match config.ca_bundle
+        | let c: String val => c
+        else ""
+        end
+      _Stderr.print(("error: could not load CA bundle: ").add(p))
+      Exit(2)
+    end
     let tools = ToolRunner(env.root, config.cwd, agent)
     agent.attach_tools(tools)
     // The MCP server (when configured) is spawned immediately; the agent
@@ -144,6 +195,7 @@ actor Main
     var mcp_path: (String val | None) = None
     var db_url: (String val | None) = None
     var resume = false
+    var ca_bundle: (String val | None) = None
     var i: USize = 1
 
     while i < args.size() do
@@ -202,6 +254,14 @@ actor Main
           end
         | "--resume" =>
           resume = true
+        | "--ca-bundle" =>
+          match _value(args, i + 1)
+          | let v: String val =>
+            ca_bundle = v
+            i = i + 1
+          | None =>
+            return "--ca-bundle requires a value (PEM file)"
+          end
         else
           return ("unrecognized argument: ").add(arg)
         end
@@ -233,7 +293,16 @@ actor Main
         Path.cwd()
       end
 
-    Config(base_url, model, api_key, workspace, auto_approve, mcp_path, db_url, resume)
+    Config(
+      base_url,
+      model,
+      api_key,
+      workspace,
+      auto_approve,
+      mcp_path,
+      db_url,
+      resume,
+      ca_bundle)
 
   fun ref _get(args: Array[String] val, i: USize): (String val | None) =>
     if i < args.size() then
@@ -296,6 +365,8 @@ actor Main
     out.print("                   user=me dbname=mydb\"; PGPASSWORD/.pgpass work)")
     out.print("  --resume         with --db-url: restore the most recent")
     out.print("                   session for this workspace")
+    out.print("  --ca-bundle PEM  trust only this CA bundle for https base")
+    out.print("                   URLs (default: the system trust store)")
     out.print("  -h, --help       show this help")
     out.print("  --version        show version")
 

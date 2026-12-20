@@ -227,6 +227,9 @@ actor LlmClient is HTTPClientConnectionActor
   """
   let _notify: LlmNotify tag
   let _auth: TCPConnectAuth
+  // The TLS trust configuration for https base URLs, built by Main: the
+  // system trust store, or a --ca-bundle file when given. Unused for http.
+  let _ssl_ctx: SSLContext val
   let _host: String val
   let _port: String val
   let _path: String val
@@ -247,6 +250,7 @@ actor LlmClient is HTTPClientConnectionActor
 
   new create(
     auth: TCPConnectAuth,
+    ssl_ctx: SSLContext val,
     notify: LlmNotify tag,
     endpoint: LlmEndpoint val,
     model: String val,
@@ -254,6 +258,7 @@ actor LlmClient is HTTPClientConnectionActor
     =>
     _notify = notify
     _auth = auth
+    _ssl_ctx = ssl_ctx
     _host = endpoint.host
     _port = endpoint.port
     _path = endpoint.path
@@ -270,7 +275,7 @@ actor LlmClient is HTTPClientConnectionActor
       _http =
         HTTPClientConnection.ssl(
           _auth,
-          SSLContext,
+          _ssl_ctx,
           _host,
           _port,
           this,
