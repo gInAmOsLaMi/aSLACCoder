@@ -5,6 +5,7 @@ use "files"
 use "llm"
 use "mcpclient"
 use "net"
+use "sessions"
 use "tools"
 
 actor Main
@@ -26,7 +27,7 @@ actor Main
     end
 
     if _has(args, "--version") then
-      env.out.print("aslaccoder 0.4.0 (phase 4: MCP client)")
+      env.out.print("aslaccoder 0.5.0 (phase 5: session persistence)")
       Exit(0)
       return
     end
@@ -115,6 +116,23 @@ actor Main
     | None =>
       None
     end
+    // Session persistence (when configured) connects immediately; the
+    // agent holds the first turn until the session is ready — with any
+    // restored history — or the database proves unavailable. Without
+    // --db-url nothing touches the database at all.
+    match config.db_url
+    | let url: String val =>
+      let store = SessionStore(
+        env.out,
+        url,
+        config.cwd,
+        config.model,
+        config.resume,
+        agent)
+      agent.attach_sessions(store)
+    | None =>
+      None
+    end
     tui.start(term, agent)
 
   fun ref _parse(args: Array[String] val): (Config val | String val) =>
@@ -124,6 +142,8 @@ actor Main
     var cwd: String val = ""
     var auto_approve = false
     var mcp_path: (String val | None) = None
+    var db_url: (String val | None) = None
+    var resume = false
     var i: USize = 1
 
     while i < args.size() do
@@ -172,6 +192,16 @@ actor Main
           | None =>
             return "--mcp requires a value (path to the server binary)"
           end
+        | "--db-url" =>
+          match _value(args, i + 1)
+          | let v: String val =>
+            db_url = v
+            i = i + 1
+          | None =>
+            return "--db-url requires a value (libpq conninfo)"
+          end
+        | "--resume" =>
+          resume = true
         else
           return ("unrecognized argument: ").add(arg)
         end
@@ -185,6 +215,15 @@ actor Main
       return "--base-url must not be empty"
     end
 
+    if resume then
+      match db_url
+      | None =>
+        return "--resume requires --db-url"
+      | let _: String val =>
+        None
+      end
+    end
+
     // The workspace: an explicit --cwd (made absolute and clean), or the
     // process's working directory.
     let workspace: String val =
@@ -194,7 +233,7 @@ actor Main
         Path.cwd()
       end
 
-    Config(base_url, model, api_key, workspace, auto_approve, mcp_path)
+    Config(base_url, model, api_key, workspace, auto_approve, mcp_path, db_url, resume)
 
   fun ref _get(args: Array[String] val, i: USize): (String val | None) =>
     if i < args.size() then
@@ -251,6 +290,12 @@ actor Main
     out.print("  --yolo           skip confirmation prompts (not recommended)")
     out.print("  --mcp PATH       MCP server binary to spawn over stdio;")
     out.print("                   its tools are offered under the mcp__ prefix")
+    out.print("  --db-url CONNINFO")
+    out.print("                   libpq conninfo; enables session persistence")
+    out.print("                   in PostgreSQL (e.g. \"host=/var/run/postgresql")
+    out.print("                   user=me dbname=mydb\"; PGPASSWORD/.pgpass work)")
+    out.print("  --resume         with --db-url: restore the most recent")
+    out.print("                   session for this workspace")
     out.print("  -h, --help       show this help")
     out.print("  --version        show version")
 

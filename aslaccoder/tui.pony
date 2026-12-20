@@ -67,6 +67,27 @@ actor Tui
     _scroll = 0
     _render()
 
+  be restore_line(label: String val, text: String val) =>
+    """
+    One line of a resumed conversation, rendered like a live message.
+    """
+    let color =
+      match label
+      | "you" => ANSI.cyan()
+      | "agent" => ANSI.green()
+      else ANSI.grey()
+      end
+    _items.push(RenderItem(label, color, text))
+    _scroll = 0
+    _render()
+
+  be note(text: String val) =>
+    """
+    A grey information line (session lifecycle).
+    """
+    _items.push(RenderItem("", ANSI.grey(), text))
+    _render()
+
   be show_confirmation(name: String val, detail: String val) =>
     """
     A mutating tool wants to run; ask the user before it does.

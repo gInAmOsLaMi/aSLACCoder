@@ -2,12 +2,14 @@
 
 A terminal AI coding agent written in Pony.
 
-**Status: phase 4** — tools, workspace jail, confirmations, and MCP.
-The agent reads/writes/edits files, searches, lists, and runs shell
-commands inside a `--cwd` jail (mutating tools ask first, unless
-`--yolo`), and can drive any MCP server over stdio — its tools join the
-model's tool set under the `mcp__` prefix. All verified end to end
-against mock LLM servers and the real `mcp/pony-mcp-text`.
+**Status: phase 5** — tools, workspace jail, confirmations, MCP, and
+opt-in session persistence. The agent reads/writes/edits files, searches,
+lists, and runs shell commands inside a `--cwd` jail (mutating tools ask
+first, unless `--yolo`), drives any MCP server over stdio — its tools join
+the model's tool set under the `mcp__` prefix — and, with `--db-url`,
+persists the conversation in PostgreSQL and restores it with `--resume`.
+Nothing touches the database unless `--db-url` is given; by default the
+conversation lives in memory for the life of the process.
 
 ## Build
 
@@ -34,6 +36,10 @@ the project root. TLS uses OpenSSL 3.x by default; override with
 ./build/aslaccoder --base-url https://openrouter.ai/api/v1 \
     --model <model-name> --api-key <key> \
     --mcp ./mcp/pony-mcp-text
+
+# With session persistence in PostgreSQL (unix socket), restored on restart:
+./build/aslaccoder --base-url http://localhost:11434/v1 --model qwen2.5-coder:3b \
+    --db-url "host=/var/run/postgresql user=me dbname=mydb" --resume
 ```
 
 | Flag | Meaning |
@@ -44,6 +50,8 @@ the project root. TLS uses OpenSSL 3.x by default; override with
 | `--cwd` | project directory the agent works in (the tool jail) |
 | `--yolo` | skip confirmation prompts (not recommended) |
 | `--mcp` | path to an MCP server binary; spawned over stdio, its tools are offered to the model |
+| `--db-url` | libpq conninfo; enables session persistence in PostgreSQL (`PGPASSWORD`/`.pgpass` work) |
+| `--resume` | with `--db-url`: restore the most recent session for this workspace |
 
 In the TUI: type and press Enter to send; Up/Down browse input history;
 PageUp/PageDown scroll the conversation; Esc cancels the in-flight turn;
@@ -106,10 +114,12 @@ Main ── parses args, builds the terminal stack, wires actors
    the server's tools join the model's tool set under the `mcp__` prefix.
    A server that fails to start degrades to built-ins with a visible
    error. MCP tools are read-only fetchers, so they skip confirmations.
-5. **Phase 5** — session persistence in PostgreSQL via the local `aslasql`
-   package (unix-socket conninfo), behind an opt-in flag. Nothing is
-   cached by default: no session files, no response cache; the conversation
-   lives in memory for the life of the process.
+5. **Phase 5 (done)** — session persistence in PostgreSQL via the local
+   `aslasql` package (unix-socket conninfo), behind the opt-in `--db-url`
+   flag; `--resume` restores the most recent session for the workspace.
+   Nothing is cached by default: no session files, no response cache; the
+   conversation lives in memory for the life of the process. A failed
+   handshake degrades to memory-only with one visible error.
 6 **Phase 6** SSL Implement secure base url connection needed in order to connect
    to a baseURL. `ssl` is already in `net`, and `crypto` packages baked into 
    ponyc.

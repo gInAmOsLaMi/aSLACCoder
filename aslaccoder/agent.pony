@@ -2,19 +2,22 @@ use "json"
 use "llm"
 use "mcpclient"
 use "net"
+use "render"
+use "sessions"
 use "tools"
 
-actor Agent is (LlmNotify & ToolNotify & MCPStatusNotify)
+actor Agent is (LlmNotify & ToolNotify & MCPStatusNotify & SessionStoreNotify)
   """
   The conversation loop: keeps the multi-turn history — append-only, so
   the server's prompt/KV cache keeps hitting on every turn — and drives
   one LLM turn at a time, executing tool-call batches between model turns.
 
   Main constructs the LlmClient, ToolRunner, and (optionally) MCPClient
-  — all hold this actor's tag for callbacks — and hands them over with
-  attach(). When an MCP server is configured, the first turn waits for
-  its tool list so the model sees one stable tool set for the whole
-  conversation.
+  and SessionStore — all hold this actor's tag for callbacks — and hands
+  them over with attach(). When optional services are configured, the
+  first turn waits for their handshakes to settle (MCP tool list,
+  restored session) so the model sees one stable tool set and the
+  history is whole before it starts.
   """
   let _config: Config
   let _tui: Tui tag
@@ -27,6 +30,11 @@ actor Agent is (LlmNotify & ToolNotify & MCPStatusNotify)
   var _mcp_enabled: Bool = false
   var _mcp_ready: Bool = false
   var _mcp_failed: Bool = false
+  var _db: (SessionStore tag | None) = None
+  var _db_enabled: Bool = false
+  var _db_settled: Bool = false
+  var _db_failed: Bool = false
+  var _handshakes: USize = 0
   var _queued_input: (String val | None) = None
   var _tool_schemas: JSONArray val = ToolSchemas.all()
   var _busy: Bool = false
@@ -59,6 +67,12 @@ actor Agent is (LlmNotify & ToolNotify & MCPStatusNotify)
   be attach_mcp(mcp: MCPClient tag) =>
     _mcp = mcp
     _mcp_enabled = true
+    _handshakes = _handshakes + 1
+
+  be attach_sessions(store: SessionStore tag) =>
+    _db = store
+    _db_enabled = true
+    _handshakes = _handshakes + 1
 
   be user_input(text: String) =>
     """
@@ -68,11 +82,17 @@ actor Agent is (LlmNotify & ToolNotify & MCPStatusNotify)
       _tui.set_status("busy — wait for the current turn")
       return
     end
-    if _mcp_enabled and not _mcp_ready and not _mcp_failed then
-      // The tool set is not fixed until the MCP handshake settles; hold
-      // the line rather than offer the model a partial tool list.
+    if _handshakes > 0 then
+      // The tool set and the history are not final until the optional
+      // services settle; hold the line rather than start a turn on a
+      // partial picture.
       _queued_input = text
-      _tui.set_status("connecting to MCP server...")
+      _tui.set_status(
+        if _db_enabled and not _db_settled then
+          "connecting to database..."
+        else
+          "connecting to MCP server..."
+        end)
       return
     end
     match _client
@@ -83,7 +103,9 @@ actor Agent is (LlmNotify & ToolNotify & MCPStatusNotify)
       _pending_calls = recover val Array[LlmToolCall] end
       _tool_index = 0
       _tui.set_status("thinking...")
-      _history.push(UserMessage(text))
+      let user_msg = UserMessage(text)
+      _history.push(user_msg)
+      _persist(user_msg)
       client.chat(_snapshot(), _tool_schemas)
     end
 
@@ -92,16 +114,58 @@ actor Agent is (LlmNotify & ToolNotify & MCPStatusNotify)
   be mcp_ready(schemas: JSONArray val) =>
     _mcp_ready = true
     _tool_schemas = _merge_schemas(schemas)
-    _take_queued_input()
+    _settle_handshake()
 
   be mcp_failed(err: String val) =>
     _mcp_failed = true
     _tui.show_error(err)
-    _take_queued_input()
+    _settle_handshake()
+
+  // --- SessionStoreNotify ---
+
+  be on_session_ready(
+    session_id: String val,
+    messages: Array[StoredMessage] val)
+    =>
+    _db_settled = true
+    var restored: USize = 0
+    for m in messages.values() do
+      match _restore(m)
+      | let msg: ChatMessage =>
+        _history.push(msg)
+        _show_restored(m)
+        restored = restored + 1
+      | None =>
+        // A malformed stored message; skip it rather than lose the turn.
+        None
+      end
+    end
+    _tui.note(
+      ("session ").add(session_id).add(" — ")
+        .add(restored.string()).add(" messages restored, persistence on"))
+    _settle_handshake()
+
+  be on_session_failed(err: String val) =>
+    _db_settled = true
+    _db_failed = true
+    _tui.show_error(("persistence off: ").add(err))
+    _settle_handshake()
+
+  be on_append_failed(err: String val) =>
+    // A lost message never kills the conversation; say so once.
+    _tui.show_error(err)
+
+  fun ref _settle_handshake() =>
+    if _handshakes > 0 then
+      _handshakes = _handshakes - 1
+    end
+    if _handshakes == 0 then
+      _take_queued_input()
+    end
 
   fun ref _take_queued_input() =>
     """
-    Run the line the user submitted while the MCP handshake was pending.
+    Run the line the user submitted while the handshakes were pending.
     """
     match _queued_input
     | let text: String val =>
@@ -123,6 +187,138 @@ actor Agent is (LlmNotify & ToolNotify & MCPStatusNotify)
       out = out.push(s)
     end
     out
+
+  // --- session persistence ---
+
+  fun ref _persist(message: ChatMessage) =>
+    """
+    Mirror one history message into the session store, when enabled.
+    The system prompt is never stored: it is regenerated on every run.
+    A failed handshake disables persistence for the whole run: one
+    visible error, then silence — not a failure line per message.
+    """
+    if _db_failed then
+      return
+    end
+    match _db
+    | let db: SessionStore tag =>
+      match message
+      | let um: UserMessage =>
+        db.append("user", um.text, None, None)
+      | let am: AssistantMessage =>
+        db.append(
+          "assistant",
+          am.text,
+          _tool_calls_json(am.tool_calls),
+          None)
+      | let tm: ToolMessage =>
+        db.append("tool", tm.content, None, tm.tool_call_id)
+      | let _: SystemMessage =>
+        None
+      end
+    | None =>
+      None
+    end
+
+  fun ref _tool_calls_json(
+    calls: Array[LlmToolCall] val)
+    : (String val | None)
+    =>
+    if calls.size() == 0 then
+      return None
+    end
+    let triples = Array[(String val, String val, String val)](calls.size())
+    for tc in calls.values() do
+      triples.push((tc.id, tc.name, tc.arguments))
+    end
+    SessionCodec.encode(triples.clone())
+
+  fun ref _calls_from_json(
+    json: (String val | None))
+    : Array[LlmToolCall] val
+    =>
+    match json
+    | let j: String val =>
+      let triples = SessionCodec.decode(j)
+      let out = Array[LlmToolCall](triples.size())
+      for t in triples.values() do
+        out.push(LlmToolCall(t._1, t._2, t._3))
+      end
+      out.clone()
+    | None =>
+      recover val Array[LlmToolCall] end
+    end
+
+  fun ref _restore(m: StoredMessage): (ChatMessage | None) =>
+    """
+    One stored message back as a conversation message.
+    """
+    match m.role
+    | "user" =>
+      match m.content
+      | let c: String val => UserMessage(c)
+      | None => None
+      end
+    | "assistant" =>
+      AssistantMessage(m.content, _calls_from_json(m.tool_calls_json))
+    | "tool" =>
+      match (m.content, m.tool_call_id)
+      | (let c: String val, let id: String val) =>
+        ToolMessage(id, c)
+      else
+        None
+      end
+    else
+      None
+    end
+
+  fun ref _show_restored(m: StoredMessage) =>
+    """
+    Echo one restored message into the TUI, the way it was said.
+    """
+    match m.role
+    | "user" =>
+      match m.content
+      | let c: String val =>
+        _tui.restore_line("you", c)
+      | None =>
+        None
+      end
+    | "assistant" =>
+      match m.tool_calls_json
+      | let _: String val =>
+        _tui.restore_line("agent", "[requested tool calls]")
+      | None =>
+        match m.content
+        | let c: String val =>
+          _tui.restore_line("agent", c)
+        | None =>
+          None
+        end
+      end
+    | "tool" =>
+      match m.content
+      | let c: String val =>
+        _tui.restore_line("tool", _preview(c))
+      | None =>
+        None
+      end
+    else
+      None
+    end
+
+  fun ref _preview(content: String val): String val =>
+    """
+    The first 200 bytes of a tool result, for the restored view.
+    """
+    if content.size() > 200 then
+      let out: String ref = String
+      out.append(Text.truncate(content, 200))
+      out.append("...")
+      out.clone()
+    else
+      Text.truncate(content, 200).clone()
+    end
 
   fun ref _snapshot(): Array[ChatMessage] val =>
     """
@@ -147,6 +343,7 @@ actor Agent is (LlmNotify & ToolNotify & MCPStatusNotify)
       return
     end
     _history.push(message)
+    _persist(message)
     if message.tool_calls.size() > 0 then
       _pending_calls = message.tool_calls
       _tool_index = 0
@@ -173,7 +370,9 @@ actor Agent is (LlmNotify & ToolNotify & MCPStatusNotify)
     if (not _busy) or _cancelled then
       return
     end
-    _history.push(ToolMessage(tool_call_id, result))
+    let tool_msg = ToolMessage(tool_call_id, result)
+    _history.push(tool_msg)
+    _persist(tool_msg)
     _tool_index = _tool_index + 1
     _next_tool()
 
@@ -221,11 +420,13 @@ actor Agent is (LlmNotify & ToolNotify & MCPStatusNotify)
     if approve then
       _dispatch_tool(tc)
     else
-      _history.push(
+      let denial =
         ToolMessage(
           tc.id,
           "The user denied this action. Do not retry it; ask the user " +
-            "what they would prefer instead."))
+            "what they would prefer instead.")
+      _history.push(denial)
+      _persist(denial)
       _tool_index = _tool_index + 1
       _next_tool()
     end

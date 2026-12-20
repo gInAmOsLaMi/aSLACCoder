@@ -11,6 +11,8 @@ class val Config
   let cwd: String val
   let auto_approve: Bool
   let mcp_path: (String val | None)
+  let db_url: (String val | None)
+  let resume: Bool
 
   new val create(
     base_url': String val,
@@ -18,7 +20,9 @@ class val Config
     api_key': (String val | None),
     cwd': String val,
     auto_approve': Bool,
-    mcp_path': (String val | None))
+    mcp_path': (String val | None),
+    db_url': (String val | None),
+    resume': Bool)
     =>
     base_url = base_url'
     model = model'
@@ -26,3 +30,5 @@ class val Config
     cwd = cwd'
     auto_approve = auto_approve'
     mcp_path = mcp_path'
+    db_url = db_url'
+    resume = resume'

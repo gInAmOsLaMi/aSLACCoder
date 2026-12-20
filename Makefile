@@ -23,6 +23,7 @@ tests_binary := $(BUILD_DIR)/render-test
 llm_tests_binary := $(BUILD_DIR)/llm-test
 tools_tests_binary := $(BUILD_DIR)/tools-test
 mcp_tests_binary := $(BUILD_DIR)/mcp-test
+sessions_tests_binary := $(BUILD_DIR)/sessions-test
 
 config ?= release
 ifeq ($(config),debug)
@@ -52,11 +53,15 @@ $(tools_tests_binary): $(shell find tools -name "*.pony")
 $(mcp_tests_binary): $(shell find mcpclient -name "*.pony")
 	$(PONYC) --debug --thin-lto $(SSL_FLAG) -p $(PKG_PATH) -o $(BUILD_DIR) -b mcp-test mcpclient
 
-test: $(tests_binary) $(llm_tests_binary) $(tools_tests_binary) $(mcp_tests_binary)
+$(sessions_tests_binary): $(shell find sessions -name "*.pony")
+	$(PONYC) --debug --thin-lto $(SSL_FLAG) -p $(PKG_PATH) -o $(BUILD_DIR) -b sessions-test sessions
+
+test: $(tests_binary) $(llm_tests_binary) $(tools_tests_binary) $(mcp_tests_binary) $(sessions_tests_binary)
 	$(tests_binary)
 	$(llm_tests_binary)
 	$(tools_tests_binary)
 	$(mcp_tests_binary)
+	$(sessions_tests_binary)
 
 clean:
 	rm -rf $(BUILD_DIR)
