@@ -34,7 +34,7 @@ jobs:
         run: |
           sh -c "$(curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/gInAmOsLaMi/ponyup/refs/heads/main/ponyup-init.sh)"
           export PATH="$HOME/.local/share/ponyup/bin:$PATH"
-          ponyup update ponyc release 0.78.2
+          ponyup update ponyc nightly 20261215
           ponyup default x86_64-linux-debian13 2>/dev/null || true
           echo "$HOME/.local/share/ponyup/bin" >> "$GITHUB_PATH"
           ponyc --version
