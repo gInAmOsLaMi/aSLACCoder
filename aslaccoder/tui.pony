@@ -134,6 +134,13 @@ actor Tui
     // Completion arrives with the tools phase.
     None
 
+  be key_escape() =>
+    // Esc cancels the in-flight turn.
+    match _agent
+    | let a: Agent tag =>
+      a.cancel()
+    end
+
   be resize(rows: U16, cols: U16) =>
     // A non-tty stdin can report 0x0 from a failed size query; keep the
     // current size in that case.
@@ -158,7 +165,7 @@ actor Tui
       RenderItem(
         "",
         ANSI.grey(),
-        "aSLACCoder — phase 1: TUI core with a mock agent.\nType a message and press Enter. Up/Down browse history, PageUp/PageDown scroll. Ctrl-C quits."))
+        "aSLACCoder — type a message and press Enter. Up/Down browse history, PageUp/PageDown scroll, Esc cancels the current turn, Ctrl-C quits."))
 
   fun ref _render() =>
     let items =

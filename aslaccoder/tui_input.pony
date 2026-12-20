@@ -39,6 +39,8 @@ class TuiInput is ANSINotify
       | 0x7F => _tui.key_backspace()
       | 0x08 => _tui.key_backspace() // Ctrl+H
       | 0x09 => _tui.key_tab()
+      | 0x1B => _tui.key_escape() // lone ESC (ANSITerm flushes it after
+        // its escape-sequence timeout)
       else
         if input >= 0x20 then
           _tui.input_codepoint(input.u32())

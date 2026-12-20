@@ -2,9 +2,10 @@
 
 A terminal AI coding agent written in Pony.
 
-**Status: phase 1** — TUI core with a mock agent. The terminal stack, input
-handling, rendering, and clean shutdown work end to end; the LLM client lands
-in phase 2.
+**Status: phase 2** — multi-turn LLM chat. The TUI, the OpenAI-compatible
+streaming client, and the multi-turn conversation loop work end to end
+(verified against a mock server: history grows append-only, 2 → 4 → 6
+messages across turns). Tools land in phase 3.
 
 ## Build
 

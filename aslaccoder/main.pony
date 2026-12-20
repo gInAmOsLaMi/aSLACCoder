@@ -1,6 +1,8 @@
 use "term"
 use "signals"
 use "constrained_types"
+use "llm"
+use "net"
 
 actor Main
   """
@@ -21,21 +23,29 @@ actor Main
     end
 
     if _has(args, "--version") then
-      env.out.print("aslaccoder 0.1.0 (phase 1)")
+      env.out.print("aslaccoder 0.2.0 (phase 2: LLM chat)")
       Exit(0)
       return
     end
 
     match _parse(args)
     | let config: Config val =>
-      _start(env, config)
+      // Validate the endpoint before any actor starts; actor
+      // constructors cannot fail.
+      match EndpointParser.parse(config.base_url)
+      | let endpoint: LlmEndpoint val =>
+        _start(env, config, endpoint)
+      | let err: String val =>
+        _Stderr.print(("error: ").add(err))
+        Exit(2)
+      end
     | let msg: String val =>
       _Stderr.print(("error: ").add(msg))
       _usage(env.out)
       Exit(2)
     end
 
-  fun ref _start(env: Env, config: Config) =>
+  fun ref _start(env: Env, config: Config, endpoint: LlmEndpoint val) =>
     let tui = Tui(env.out, config)
     let signal_auth = SignalAuth(env.root)
     let term_auth = TerminalAuth(env.root)
@@ -66,7 +76,17 @@ actor Main
       _Unreachable()
     end
 
-    let agent = Agent(config, tui)
+    let agent = Agent(config, tui, endpoint, env.root)
+    // Main holds the agent's tag, so it can build the client with the
+    // agent as its streaming notify; the client lives as long as the app.
+    let client =
+      LlmClient(
+        TCPConnectAuth(env.root),
+        agent,
+        endpoint,
+        config.model,
+        config.api_key)
+    agent.attach(client)
     tui.start(term, agent)
 
   fun ref _parse(args: Array[String] val): (Config val | String val) =>
