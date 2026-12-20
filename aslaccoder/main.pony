@@ -58,9 +58,19 @@ actor Main
     end
 
     if _has(args, "--version") then
-      env.out.print("aslaccoder 0.6.0 (phase 6: TLS for base URLs)")
+      env.out.print("aslaccoder 0.7.0 (phase 7: session import)")
       Exit(0)
       return
+    end
+
+    // Import mode: --import <path> batch-imports exported opencode
+    // sessions (brain-only) into the store and exits — no TUI.
+    match _flag_value(args, "--import")
+    | let path: String val =>
+      _run_import(env, path)
+      return
+    | None =>
+      None
     end
 
     match _parse(args, env)
@@ -186,6 +196,100 @@ actor Main
       None
     end
     tui.start(term, agent)
+
+  fun ref _flag_value(
+    args: Array[String] val,
+    flag: String val)
+    : (String val | None)
+    =>
+    """
+    The value following `flag`, or None when the flag is absent.
+    """
+    var i: USize = 0
+    var result: (String val | None) = None
+    var found = false
+    while (i < args.size()) and not found do
+      try
+        if args(i)? == flag then
+          found = true
+          if (i + 1) < args.size() then
+            try
+              result = args(i + 1)?
+            end
+          end
+        end
+      end
+      i = i + 1
+    end
+    if found then
+      result
+    else
+      None
+    end
+
+  fun ref _run_import(env: Env, path: String val) =>
+    """
+    Batch import mode: needs --db-url; enumerates the export files;
+    hands them to the SessionImporter, which reports and exits.
+    """
+    match _flag_value(env.args, "--db-url")
+    | None =>
+      env.out.print("error: --import requires --db-url")
+      Exit(2)
+      return
+    | let db_url: String val =>
+      let files = _collect_json_files(env, path)
+      if files.size() == 0 then
+        env.out.print(("error: no session JSON files at ").add(path))
+        Exit(2)
+        return
+      end
+      env.out.print(
+        ("importing ").add(files.size().string()).add(" session export(s)..."))
+      SessionImporter(env.root, env.out, db_url, files)
+    end
+
+  fun ref _collect_json_files(
+    env: Env,
+    path: String val)
+    : Array[String val] val
+    =>
+    let auth = FileAuth(env.root)
+    let fp = FilePath(auth, path)
+    let out = Array[String val]
+    if fp.exists() then
+      let is_dir: Bool =
+        try
+          FileInfo(fp)?.directory
+        else
+          false
+        end
+      if is_dir then
+        try
+          with dir = Directory(fp)? do
+            for e in dir.entries()?.values() do
+              if _ends_with_json(e) then
+                let joined = String
+                joined.append(path)
+                joined.push('/')
+                joined.append(e)
+                out.push(joined.clone())
+              end
+            end
+          end
+        end
+      else
+        out.push(path)
+      end
+    end
+    out.clone()
+
+  fun ref _ends_with_json(name: String box): Bool =>
+    if name.size() < 6 then
+      return false
+    end
+    name.at(".json", (name.size() - 5).isize()) or
+      name.at(".JSON", (name.size() - 5).isize())
 
   fun ref _parse(
     args: Array[String] val,
@@ -419,6 +523,10 @@ actor Main
     out.print("                   libpq conninfo; enables session persistence")
     out.print("                   in PostgreSQL (e.g. \"host=/var/run/postgresql")
     out.print("                   user=me dbname=mydb\"; PGPASSWORD/.pgpass work)")
+    out.print("  --import PATH    batch-import exported opencode sessions from")
+    out.print("                   PATH (file or directory of *.json) into the")
+    out.print("                   store — brain-only (dialogue, no tool bulk);")
+    out.print("                   requires --db-url; exits after the report")
     out.print("  --resume         with --db-url: restore the most recent")
     out.print("                   session for this workspace")
     out.print("  --ca-bundle PEM  trust only this CA bundle for https base")
