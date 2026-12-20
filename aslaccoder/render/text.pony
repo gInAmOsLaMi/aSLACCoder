@@ -15,6 +15,32 @@ primitive Text
     """
     s.codepoints()
 
+  fun display_w(s: String box): USize =>
+    """
+    Display width: codepoints, minus ANSI escape sequences, which take
+    no columns on screen. UTF-8 continuation bytes are not counted.
+    """
+    var w: USize = 0
+    var in_csi = false
+    var saw_esc = false
+    for b in s.values() do
+      if in_csi then
+        if (b >= 0x40) and (b <= 0x7E) then
+          in_csi = false
+        end
+      elseif saw_esc then
+        saw_esc = false
+        if b == 0x5B then
+          in_csi = true
+        end
+      elseif b == 0x1B then
+        saw_esc = true
+      elseif (b and 0xC0) != 0x80 then
+        w = w + 1
+      end
+    end
+    w
+
   fun truncate(s: String box, width: USize): String iso^ =>
     """
     A copy of the first `width` codepoints of s.

@@ -107,6 +107,9 @@ class WorkspaceOps
     match resolve(path)
     | let resolved: String val =>
       let fp = FilePath(FileAuth(_auth), resolved)
+      // The model writes to paths like "notes/ideas.txt"; the folder
+      // chain appears with the file.
+      _make_parents(resolved)
       // CreateFile preserves existing content; overwrite semantics mean
       // removing the old file first.
       if fp.exists() then
@@ -278,6 +281,26 @@ class WorkspaceOps
       i = i + 1
     end
     true
+
+  fun _make_parents(resolved: String val) =>
+    """
+    Create the directory chain above a file path. Errors are ignored: a
+    directory that already exists (or sits above the workspace) is fine,
+    and CreateFile reports a genuine failure with a clearer message.
+    """
+    var prefix: String ref = String
+    var i: USize = 0
+    while i < resolved.size() do
+      if _byte_at(resolved, i) == 0x2F then
+        if prefix.size() > 0 then
+          FilePath(FileAuth(_auth), prefix.clone()).mkdir()
+        end
+        prefix.push('/')
+      else
+        prefix.push(_byte_at(resolved, i))
+      end
+      i = i + 1
+    end
 
   fun _byte_at(s: String box, i: USize): U8 =>
     try

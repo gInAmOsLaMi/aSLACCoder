@@ -18,6 +18,10 @@ actor \nodoc\ Main is TestList
     test(_TestInputLineEditing)
     test(_TestInputLineHistory)
     test(_TestRenderScreen)
+    test(_TestDisplayW)
+    test(_TestPanelLines)
+    test(_TestPanelCell)
+    test(_TestScreenWithPanel)
 
 
 primitive \nodoc\ _Util
@@ -166,3 +170,125 @@ class \nodoc\ iso _TestRenderScreen is UnitTest
     h.assert_eq[Bool](true, screen.contains("hello"))
     h.assert_eq[Bool](true, screen.contains("test"))
     h.assert_eq[Bool](true, screen.contains("▸"))
+
+
+class \nodoc\ iso _TestDisplayW is UnitTest
+  fun name(): String => "text/display-width"
+
+  fun ref apply(h: TestHelper) =>
+    h.assert_eq[USize](5, Text.display_w("hello"))
+    // ANSI SGR sequences take no columns on screen.
+    h.assert_eq[USize](5, Text.display_w("\x1b[32mhello\x1b[0m"))
+    // Multi-byte codepoints count once.
+    h.assert_eq[USize](5, Text.display_w("h\u00e9llo"))
+    h.assert_eq[USize](0, Text.display_w(""))
+
+
+class \nodoc\ iso _TestPanelLines is UnitTest
+  fun name(): String => "panel/lines"
+
+  fun ref apply(h: TestHelper) ? =>
+    let files: Array[(String val, Bool)] = Array[(String val, Bool)]
+    files.push(("notes.txt", true))
+    files.push(("src/main.pony", false))
+    files.push(("src/lib/util.pony", true))
+    // A path touched twice shows once.
+    files.push(("src/main.pony", false))
+    files.push(("README.md", false))
+
+    let lines = Panel.lines(files)
+    // README.md, notes.txt, src/, src/lib/, src/lib/util.pony,
+    // src/main.pony — alphabetical, folders ahead of their contents.
+    h.assert_eq[USize](6, lines.size())
+    h.assert_eq[USize](0, lines(0)?.indent)
+    h.assert_eq[String]("README.md", lines(0)?.text)
+    h.assert_eq[U8](2, lines(0)?.kind)
+    h.assert_eq[String]("notes.txt", lines(1)?.text)
+    h.assert_eq[U8](1, lines(1)?.kind)
+    h.assert_eq[String]("src", lines(2)?.text)
+    h.assert_eq[U8](0, lines(2)?.kind)
+    h.assert_eq[USize](1, lines(3)?.indent)
+    h.assert_eq[String]("lib", lines(3)?.text)
+    h.assert_eq[USize](2, lines(4)?.indent)
+    h.assert_eq[String]("util.pony", lines(4)?.text)
+    h.assert_eq[USize](1, lines(5)?.indent)
+    h.assert_eq[String]("main.pony", lines(5)?.text)
+    h.assert_eq[U8](2, lines(5)?.kind)
+
+    // Empty and invalid input yield an empty panel.
+    h.assert_eq[USize](0, Panel.lines(Array[(String val, Bool)]).size())
+    let odd: Array[(String val, Bool)] = Array[(String val, Bool)]
+    odd.push(("", true))
+    h.assert_eq[USize](0, Panel.lines(odd).size())
+
+
+class \nodoc\ iso _TestPanelCell is UnitTest
+  fun name(): String => "panel/cell"
+
+  fun ref apply(h: TestHelper) =>
+    let files: Array[(String val, Bool)] = Array[(String val, Bool)]
+    files.push(("a/b.txt", true))
+    let tree = Panel.lines(files)
+    let rows = Panel.cell(tree, 20, 6)
+    // Header + rule + folder + file, padded up to the height.
+    h.assert_eq[USize](6, rows.size())
+
+    var header_ok = false
+    var plus_ok = false
+    var rule_ok = false
+    var i: USize = 0
+    for r in rows.values() do
+      if (i == 0) and r.contains("agent files") then
+        header_ok = true
+      end
+      if (i == 1) and r.contains("────") then
+        rule_ok = true
+      end
+      if r.contains("+") then
+        plus_ok = true
+      end
+      i = i + 1
+    end
+    h.assert_eq[Bool](true, header_ok)
+    h.assert_eq[Bool](true, rule_ok)
+    h.assert_eq[Bool](true, plus_ok)
+
+    // A tree taller than the panel is cut at the bottom.
+    let many: Array[(String val, Bool)] = Array[(String val, Bool)]
+    var n: USize = 0
+    while n < 10 do
+      many.push(("f" + n.string() + ".txt", true))
+      n = n + 1
+    end
+    let cut = Panel.cell(Panel.lines(many), 20, 4)
+    h.assert_eq[USize](4, cut.size())
+
+
+class \nodoc\ iso _TestScreenWithPanel is UnitTest
+  fun name(): String => "render/screen-with-panel"
+
+  fun ref apply(h: TestHelper) =>
+    let items = Array[RenderItem]
+    items.push(RenderItem("you", "", "hello"))
+    let files: Array[(String val, Bool)] = Array[(String val, Bool)]
+    files.push(("notes.txt", true))
+    let tree = Panel.lines(files)
+
+    // Wide terminal with files: the separator column appears and the
+    // panel content is present.
+    let wide = Render.screen_with_panel(
+      items, "", 0, "", 0, 10, 100, "test", tree)
+    h.assert_eq[Bool](true, wide.contains("│"))
+    h.assert_eq[Bool](true, wide.contains("agent files"))
+    h.assert_eq[Bool](true, wide.contains("notes.txt"))
+
+    // Narrow terminal: no panel, no separator.
+    let narrow = Render.screen_with_panel(
+      items, "", 0, "", 0, 10, 70, "test", tree)
+    h.assert_eq[Bool](false, narrow.contains("│"))
+
+    // Wide but empty tree: also no panel.
+    let empty = Render.screen_with_panel(
+      items, "", 0, "", 0, 10, 100, "test",
+      recover val Array[PanelLine] end)
+    h.assert_eq[Bool](false, empty.contains("│"))

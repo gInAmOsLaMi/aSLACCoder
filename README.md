@@ -78,7 +78,10 @@ an api-key. `--resume` and `--yolo` stay per-run.
 
 In the TUI: type and press Enter to send; Up/Down browse input history;
 PageUp/PageDown scroll the conversation; Esc cancels the in-flight turn;
-Ctrl-C quits (restores the terminal).
+Ctrl-C quits (restores the terminal). On terminals 80 columns or wider,
+the right-hand panel shows the workspace files the agent creates or
+edits, in folder structure — `+` created, `~` modified; restored
+sessions repopulate it.
 
 The model gets six built-in tools — `read_file`, `write_file`, `edit_file`,
 `list_dir`, `search`, `run_command` — confined to the `--cwd` workspace.
@@ -98,7 +101,7 @@ EOF on its stdin and shuts itself down.
 ```
 Main ── parses args, builds the terminal stack, wires actors
  ├── Tui          owns the screen: conversation view, input line,
- │                confirmation prompts, lifecycle
+ │                confirmation prompts, agent-files panel, lifecycle
  ├── Agent        conversation loop: turn state machine, tool batches,
  │                confirm routing, MCP handshake gating
  ├── ANSITerm     stdlib `term`: raw mode, escape decoding, resize signals

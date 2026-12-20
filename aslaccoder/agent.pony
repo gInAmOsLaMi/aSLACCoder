@@ -1,3 +1,4 @@
+use "files"
 use "json"
 use "llm"
 use "mcpclient"
@@ -134,6 +135,7 @@ actor Agent is (LlmNotify & ToolNotify & MCPStatusNotify & SessionStoreNotify)
       | let msg: ChatMessage =>
         _history.push(msg)
         _show_restored(m)
+        _track_restored(msg)
         restored = restored + 1
       | None =>
         // A malformed stored message; skip it rather than lose the turn.
@@ -320,6 +322,80 @@ actor Agent is (LlmNotify & ToolNotify & MCPStatusNotify & SessionStoreNotify)
       Text.truncate(content, 200).clone()
     end
 
+  // --- agent-files panel ---
+
+  fun ref _track_file(tc: LlmToolCall val) =>
+    """
+    write_file/edit_file touch the workspace; show the path in the
+    panel. Only approved dispatches reach here, so a denied tool never
+    lights up the panel.
+    """
+    if (tc.name == ToolNames.write_file()) or
+      (tc.name == ToolNames.edit_file())
+    then
+      match _path_arg(tc)
+      | let p: String val =>
+        _tui.file_touched(_relative(p), tc.name == ToolNames.write_file())
+      | None =>
+        None
+      end
+    end
+
+  fun ref _track_restored(msg: ChatMessage) =>
+    """
+    Repopulate the panel from a restored session: the tool calls that
+    touched files come back with the history.
+    """
+    match msg
+    | let am: AssistantMessage =>
+      for tc in am.tool_calls.values() do
+        _track_file(tc)
+      end
+    else
+      None
+    end
+
+  fun ref _path_arg(tc: LlmToolCall val): (String val | None) =>
+    match JSONParser.parse(tc.arguments)
+    | let v: JSONValue =>
+      match v
+      | let obj: JSONObject =>
+        try
+          match obj("path")?
+          | let s: String =>
+            return s
+          end
+        end
+      end
+    | let _: JSONParseError =>
+      None
+    end
+    None
+
+  fun ref _relative(p: String val): String val =>
+    """
+    A workspace path for the panel: absolute paths inside the workspace
+    become workspace-relative; anything else is shown cleaned as given.
+    """
+    let cleaned: String val = Path.clean(p)
+    if not Path.is_abs(cleaned) then
+      return cleaned
+    end
+    let ws: String val = _config.cwd
+    if cleaned == ws then
+      return "."
+    end
+    var prefix: String ref = String
+    prefix.append(ws)
+    prefix.push('/')
+    if cleaned.at(prefix.clone(), 0) then
+      let out: String ref = String
+      out.append(cleaned.substring(prefix.size().isize()))
+      out.clone()
+    else
+      cleaned
+    end
+
   fun ref _snapshot(): Array[ChatMessage] val =>
     """
     An immutable copy of the history for the request.
@@ -433,6 +509,7 @@ actor Agent is (LlmNotify & ToolNotify & MCPStatusNotify & SessionStoreNotify)
 
   fun ref _dispatch_tool(tc: LlmToolCall val) =>
     _tui.set_status("running ".add(tc.name))
+    _track_file(tc)
     if MCPTools.is_mcp(tc.name) then
       match _mcp
       | let mcp: MCPClient tag =>

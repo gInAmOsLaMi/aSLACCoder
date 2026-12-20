@@ -156,6 +156,12 @@ class \nodoc\ iso _TestWriteFile is UnitTest
     let escaped: String val = ops.write_file("/tmp/pwned.txt", "x")
     h.assert_true(escaped.contains("outside the workspace"))
 
+    // Nested paths create their folder chain.
+    let r3: String val = ops.write_file("deep/nested/dir/file.txt", "n")
+    h.assert_true(r3.contains("wrote"))
+    let c3: String val = ops.read_file("deep/nested/dir/file.txt")
+    h.assert_eq[String]("n", c3)
+
 
 class \nodoc\ iso _TestEditFile is UnitTest
   fun name(): String => "tools/edit-file"

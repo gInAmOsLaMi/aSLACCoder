@@ -19,6 +19,8 @@ actor Tui
   var _rows: USize = 24
   var _cols: USize = 80
   var _scroll: USize = 0
+  // Workspace files the agent touched: (relative path, created).
+  var _files: Array[(String val, Bool)] = Array[(String val, Bool)]
   var _streaming: Bool = false
   var _stream_text: String ref = String
   var _confirming: Bool = false
@@ -86,6 +88,28 @@ actor Tui
     A grey information line (session lifecycle).
     """
     _items.push(RenderItem("", ANSI.grey(), text))
+    _render()
+
+  be file_touched(path: String val, created: Bool) =>
+    """
+    The agent created or edited a workspace file; the right-hand panel
+    shows it in folder structure. A path touched again keeps its place,
+    marker updated.
+    """
+    var i: USize = 0
+    var found = false
+    while (i < _files.size()) and not found do
+      try
+        if _files(i)?._1 == path then
+          _files(i)? = (path, created)
+          found = true
+        end
+      end
+      i = i + 1
+    end
+    if not found then
+      _files.push((path, created))
+    end
     _render()
 
   be show_confirmation(name: String val, detail: String val) =>
@@ -253,7 +277,7 @@ actor Tui
       end
 
     _out.write(
-      Render.screen(
+      Render.screen_with_panel(
         items,
         _input.text(),
         _input.cursor(),
@@ -261,7 +285,8 @@ actor Tui
         _scroll,
         _rows,
         _cols,
-        "aSLACCoder · ".add(_config.model)))
+        "aSLACCoder · ".add(_config.model),
+        Panel.lines(_files)))
     _out.flush()
 
   fun ref _quit() =>
