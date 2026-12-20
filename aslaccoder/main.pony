@@ -1,8 +1,10 @@
 use "term"
 use "signals"
 use "constrained_types"
+use "files"
 use "llm"
 use "net"
+use "tools"
 
 actor Main
   """
@@ -46,6 +48,12 @@ actor Main
     end
 
   fun ref _start(env: Env, config: Config, endpoint: LlmEndpoint val) =>
+    if not FilePath(FileAuth(env.root), config.cwd).exists() then
+      _Stderr.print(("error: cwd does not exist: ").add(config.cwd))
+      Exit(2)
+      return
+    end
+
     let tui = Tui(env.out, config)
     let signal_auth = SignalAuth(env.root)
     let term_auth = TerminalAuth(env.root)
@@ -87,6 +95,8 @@ actor Main
         config.model,
         config.api_key)
     agent.attach(client)
+    let tools = ToolRunner(env.root, config.cwd, agent)
+    agent.attach_tools(tools)
     tui.start(term, agent)
 
   fun ref _parse(args: Array[String] val): (Config val | String val) =>
@@ -148,7 +158,16 @@ actor Main
       return "--base-url must not be empty"
     end
 
-    Config(base_url, model, api_key, cwd, auto_approve)
+    // The workspace: an explicit --cwd (made absolute and clean), or the
+    // process's working directory.
+    let workspace: String val =
+      if cwd.size() > 0 then
+        Path.abs(Path.clean(cwd))
+      else
+        Path.cwd()
+      end
+
+    Config(base_url, model, api_key, workspace, auto_approve)
 
   fun ref _get(args: Array[String] val, i: USize): (String val | None) =>
     if i < args.size() then

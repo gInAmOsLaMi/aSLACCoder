@@ -1,14 +1,16 @@
+use "json"
 use "llm"
 use "net"
+use "tools"
 
-actor Agent is LlmNotify
+actor Agent is (LlmNotify & ToolNotify)
   """
   The conversation loop: keeps the multi-turn history — append-only, so
   the server's prompt/KV cache keeps hitting on every turn — and drives
-  one LLM turn at a time.
+  one LLM turn at a time, executing tool-call batches between model turns.
 
-  Main constructs the LlmClient (it holds this actor's tag for the
-  streaming callbacks) and hands it over with attach().
+  Main constructs the LlmClient and ToolRunner (both hold this actor's
+  tag for callbacks) and hands them over with attach().
   """
   let _config: Config
   let _tui: Tui tag
@@ -16,7 +18,14 @@ actor Agent is LlmNotify
   let _ambient: AmbientAuth
   let _history: Array[ChatMessage] = Array[ChatMessage]
   var _client: (LlmClient tag | None) = None
+  var _tools: (ToolRunner tag | None) = None
   var _busy: Bool = false
+  var _cancelled: Bool = false
+  var _auto_approve: Bool = false
+  var _awaiting_confirm: Bool = false
+  var _pending_calls: Array[LlmToolCall] val =
+    recover val Array[LlmToolCall] end
+  var _tool_index: USize = 0
 
   new create(
     config: Config,
@@ -28,10 +37,14 @@ actor Agent is LlmNotify
     _tui = tui
     _endpoint = endpoint
     _ambient = ambient
+    _auto_approve = config.auto_approve
     _history.push(SystemMessage(AgentPrompts.system()))
 
   be attach(client: LlmClient tag) =>
     _client = client
+
+  be attach_tools(tools: ToolRunner tag) =>
+    _tools = tools
 
   be user_input(text: String) =>
     """
@@ -44,6 +57,10 @@ actor Agent is LlmNotify
     match _client
     | let client: LlmClient tag =>
       _busy = true
+      _cancelled = false
+      _awaiting_confirm = false
+      _pending_calls = recover val Array[LlmToolCall] end
+      _tool_index = 0
       _tui.set_status("thinking...")
       _history.push(UserMessage(text))
       client.chat(_snapshot())
@@ -62,48 +79,174 @@ actor Agent is LlmNotify
   // --- LlmNotify ---
 
   be delta(text: String iso) =>
-    if not _busy then
+    if (not _busy) or _cancelled then
       return
     end
     _tui.agent_delta(consume text)
 
   be turn_complete(message: AssistantMessage val) =>
-    if not _busy then
+    if (not _busy) or _cancelled then
       return
     end
-    _busy = false
     _history.push(message)
-    _tui.agent_done()
-    _tui.set_status("")
+    if message.tool_calls.size() > 0 then
+      _pending_calls = message.tool_calls
+      _tool_index = 0
+      _next_tool()
+    else
+      _finish_turn()
+    end
 
   be failed(err: LlmError) =>
-    if not _busy then
+    if (not _busy) or _cancelled then
       return
     end
-    _busy = false
     _tui.agent_done()
     _tui.show_error(ErrorText(err))
+    _reset_turn()
+
+  // --- ToolNotify ---
+
+  be tool_result(
+    tool_call_id: String val,
+    name: String val,
+    result: String val)
+    =>
+    if (not _busy) or _cancelled then
+      return
+    end
+    _history.push(ToolMessage(tool_call_id, result))
+    _tool_index = _tool_index + 1
+    _next_tool()
+
+  // --- tool batch flow ---
+
+  fun ref _next_tool() =>
+    if _tool_index >= _pending_calls.size() then
+      // Batch complete; continue the conversation with the results.
+      _pending_calls = recover val Array[LlmToolCall] end
+      _start_chat()
+      return
+    end
+    let tc: LlmToolCall val =
+      try
+        _pending_calls(_tool_index)?
+      else
+        // Unreachable: _tool_index is bounds-checked above.
+        LlmToolCall("", "", "")
+      end
+    if ToolNames.mutating(tc.name) and not _auto_approve then
+      _awaiting_confirm = true
+      _tui.show_confirmation(tc.name, _confirm_detail(tc))
+    else
+      _dispatch_tool(tc)
+    end
+
+  be tool_decision(approve: Bool, always: Bool) =>
+    """
+    The user's decision on the pending confirmation.
+    """
+    if not _awaiting_confirm then
+      return
+    end
+    _awaiting_confirm = false
+    if always then
+      _auto_approve = true
+    end
+    let tc: LlmToolCall val =
+      try
+        _pending_calls(_tool_index)?
+      else
+        // Unreachable: the confirmation belongs to the current call.
+        LlmToolCall("", "", "")
+      end
+    if approve then
+      _dispatch_tool(tc)
+    else
+      _history.push(
+        ToolMessage(
+          tc.id,
+          "The user denied this action. Do not retry it; ask the user " +
+            "what they would prefer instead."))
+      _tool_index = _tool_index + 1
+      _next_tool()
+    end
+
+  fun ref _dispatch_tool(tc: LlmToolCall val) =>
+    _tui.set_status("running ".add(tc.name))
+    match _tools
+    | let tools: ToolRunner tag =>
+      tools.execute(tc)
+    | None =>
+      _history.push(
+        ToolMessage(tc.id, "Tool execution is unavailable."))
+      _tool_index = _tool_index + 1
+      _next_tool()
+    end
+
+  fun ref _confirm_detail(tc: LlmToolCall val): String val =>
+    """
+    The key argument (path or command) for the confirmation preview.
+    """
+    var detail: String val = ""
+    let key: String val =
+      if tc.name == ToolNames.run_command() then "command" else "path" end
+    match JSONParser.parse(tc.arguments)
+    | let v: JSONValue =>
+      match v
+      | let obj: JSONObject =>
+        try
+          match obj(key)?
+          | let s: String =>
+            detail = s
+          end
+        end
+      end
+    | let _: JSONParseError =>
+      None
+    end
+    detail
+
+  fun ref _start_chat() =>
+    _tui.set_status("thinking...")
+    match _client
+    | let client: LlmClient tag =>
+      client.chat(_snapshot())
+    end
+
+  fun ref _finish_turn() =>
+    _tui.agent_done()
     _tui.set_status("")
+    _reset_turn()
+
+  fun ref _reset_turn() =>
+    _busy = false
+    _cancelled = false
+    _awaiting_confirm = false
+    _pending_calls = recover val Array[LlmToolCall] end
+    _tool_index = 0
 
   be cancel() =>
     """
-    Abort the in-flight turn.
+    Abort the in-flight turn: streaming deltas, tool results, and any
+    pending confirmation are discarded.
     """
     if not _busy then
       return
     end
-    _busy = false
+    _cancelled = true
     match _client
     | let client: LlmClient tag =>
       client.cancel()
     end
     _tui.agent_done()
     _tui.set_status("cancelled")
+    _reset_turn()
 
 
 primitive AgentPrompts
   """
-  The default system prompt. A --system-prompt flag lands with the tools
+  The default system prompt. A --system-prompt flag lands with a later
   phase.
   """
   fun system(): String val =>

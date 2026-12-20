@@ -21,6 +21,7 @@ SRC_DIR := aslaccoder
 binary := $(BUILD_DIR)/aslaccoder
 tests_binary := $(BUILD_DIR)/render-test
 llm_tests_binary := $(BUILD_DIR)/llm-test
+tools_tests_binary := $(BUILD_DIR)/tools-test
 
 config ?= release
 ifeq ($(config),debug)
@@ -41,12 +42,16 @@ $(binary): $(SOURCES)
 $(tests_binary): $(shell find $(SRC_DIR)/render -name "*.pony")
 	$(PONYC) --debug --thin-lto $(SSL_FLAG) -p $(PKG_PATH) -o $(BUILD_DIR) -b render-test $(SRC_DIR)/render
 
-$(llm_tests_binary): $(shell find $(SRC_DIR)/llm -name "*.pony")
-	$(PONYC) --debug --thin-lto $(SSL_FLAG) -p $(PKG_PATH) -o $(BUILD_DIR) -b llm-test $(SRC_DIR)/llm
+$(llm_tests_binary): $(shell find llm -name "*.pony")
+	$(PONYC) --debug --thin-lto $(SSL_FLAG) -p $(PKG_PATH) -o $(BUILD_DIR) -b llm-test llm
 
-test: $(tests_binary) $(llm_tests_binary)
+$(tools_tests_binary): $(shell find tools -name "*.pony")
+	$(PONYC) --debug --thin-lto $(SSL_FLAG) -p $(PKG_PATH) -o $(BUILD_DIR) -b tools-test tools
+
+test: $(tests_binary) $(llm_tests_binary) $(tools_tests_binary)
 	$(tests_binary)
 	$(llm_tests_binary)
+	$(tools_tests_binary)
 
 clean:
 	rm -rf $(BUILD_DIR)

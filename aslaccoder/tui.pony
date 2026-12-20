@@ -21,6 +21,8 @@ actor Tui
   var _scroll: USize = 0
   var _streaming: Bool = false
   var _stream_text: String ref = String
+  var _confirming: Bool = false
+  var _confirm_name: String val = ""
 
   new create(out: OutStream, config: Config) =>
     _out = out
@@ -65,11 +67,59 @@ actor Tui
     _scroll = 0
     _render()
 
+  be show_confirmation(name: String val, detail: String val) =>
+    """
+    A mutating tool wants to run; ask the user before it does.
+    """
+    var preview: String ref = String
+    preview.append(name)
+    if detail.size() > 0 then
+      preview.append(" -> ")
+      preview.append(detail)
+    end
+    preview.append("\n[y] approve   [n] deny   [a] always")
+    _items.push(RenderItem("confirm", ANSI.yellow(), preview.clone()))
+    _confirm_name = name
+    _confirming = true
+    _scroll = 0
+    _render()
+
   // --- Decoded input events (from TuiInput) ---
 
   be input_codepoint(cp: U32) =>
+    if _confirming then
+      // While a confirmation is pending, y/n/a decide and everything
+      // else is ignored.
+      match cp
+      | 'y' | 'Y' =>
+        _decide(true, false)
+      | 'n' | 'N' =>
+        _decide(false, false)
+      | 'a' | 'A' =>
+        _decide(true, true)
+      else
+        None
+      end
+      return
+    end
     _input.insert(cp)
     _scroll = 0
+    _render()
+
+  fun ref _decide(approve: Bool, always: Bool) =>
+    _confirming = false
+    var record: String ref = String
+    if approve then
+      record.append("approved: ")
+    else
+      record.append("denied: ")
+    end
+    record.append(_confirm_name)
+    _items.push(RenderItem("confirm", ANSI.grey(), record.clone()))
+    match _agent
+    | let a: Agent tag =>
+      a.tool_decision(approve, always)
+    end
     _render()
 
   be key_enter() =>
@@ -135,7 +185,8 @@ actor Tui
     None
 
   be key_escape() =>
-    // Esc cancels the in-flight turn.
+    // Esc cancels the in-flight turn (or a pending confirmation).
+    _confirming = false
     match _agent
     | let a: Agent tag =>
       a.cancel()

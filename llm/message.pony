@@ -81,11 +81,13 @@ primitive Serialize
 
   fun request_body(
     model: String val,
-    messages: Array[ChatMessage] val)
+    messages: Array[ChatMessage] val,
+    tools: JSONArray val)
     : String iso^
     =>
     """
-    The request body for a streaming chat completion.
+    The request body for a streaming chat completion, with the tool
+    schemas the model may call.
     """
     var arr = JSONArray()
     for m in messages.values() do
@@ -95,6 +97,7 @@ primitive Serialize
       .update("model", model)
       .update("messages", arr)
       .update("stream", Bool(true))
+      .update("tools", tools)
     JSONPrinter.print(obj)
 
   fun message(m: ChatMessage): JSONObject val =>

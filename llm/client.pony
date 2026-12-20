@@ -295,7 +295,8 @@ actor LlmClient is HTTPClientConnectionActor
     _error_body = String
     _parser = None
 
-    let body: String val = Serialize.request_body(_model, messages)
+    let body: String val =
+      Serialize.request_body(_model, messages, ToolSchemas.all())
     var opts = Request.post(_path.add("/chat/completions"))
       .header("Accept", "text/event-stream")
     match _api_key

@@ -161,7 +161,8 @@ class \nodoc\ iso _TestSerializeRoundTrip is UnitTest
       m
     end
 
-    let body: String val = Serialize.request_body("test-model", msgs)
+    let body: String val =
+      Serialize.request_body("test-model", msgs, ToolSchemas.all())
     match JSONParser.parse(body)
     | let v: JSONValue =>
       match v
