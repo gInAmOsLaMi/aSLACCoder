@@ -56,6 +56,26 @@ the project root. TLS uses OpenSSL 3.x by default; override with
 | `--resume` | with `--db-url`: restore the most recent session for this workspace |
 | `--ca-bundle` | PEM file to trust for https base URLs (default: the system trust store) |
 
+Settings can live in `~/.config/aslaccoder/config.json` instead of being
+retyped every run:
+
+```json
+{
+  "base-url": "http://localhost:11434/v1",
+  "model": "qwen2.5-coder:3b",
+  "api-key": "...",
+  "cwd": "/path/to/project",
+  "mcp": "/path/to/pony-mcp-text",
+  "db-url": "host=/var/run/postgresql user=me dbname=mydb",
+  "ca-bundle": "/path/to/ca.pem"
+}
+```
+
+CLI flags override the file; the file overrides built-in defaults; keys
+you omit fall through. A missing file is normal; a malformed one is
+reported on stderr and ignored. Keep the file `chmod 600` when it holds
+an api-key. `--resume` and `--yolo` stay per-run.
+
 In the TUI: type and press Enter to send; Up/Down browse input history;
 PageUp/PageDown scroll the conversation; Esc cancels the in-flight turn;
 Ctrl-C quits (restores the terminal).

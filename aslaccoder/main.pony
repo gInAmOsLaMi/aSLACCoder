@@ -1,3 +1,4 @@
+use "appconfig"
 use "term"
 use "signals"
 use "constrained_types"
@@ -62,7 +63,7 @@ actor Main
       return
     end
 
-    match _parse(args)
+    match _parse(args, env)
     | let config: Config val =>
       // Validate the endpoint before any actor starts; actor
       // constructors cannot fail.
@@ -186,11 +187,17 @@ actor Main
     end
     tui.start(term, agent)
 
-  fun ref _parse(args: Array[String] val): (Config val | String val) =>
-    var base_url: String val = "http://localhost:11434/v1"
-    var model: String val = ""
+  fun ref _parse(
+    args: Array[String] val,
+    env: Env)
+    : (Config val | String val)
+    =>
+    // Command-line values: None means "not given" — the config file and
+    // the built-in defaults fill the gaps.
+    var base_url: (String val | None) = None
+    var model: (String val | None) = None
     var api_key: (String val | None) = None
-    var cwd: String val = ""
+    var cwd: (String val | None) = None
     var auto_approve = false
     var mcp_path: (String val | None) = None
     var db_url: (String val | None) = None
@@ -271,12 +278,44 @@ actor Main
       i = i + 1
     end
 
-    if base_url.size() == 0 then
+    // The config file fills the gaps: flags win, then the file, then the
+    // built-in defaults. Empty file values count as absent.
+    let file_cfg = AppConfig.load(env.root, env.vars)
+    var f_base_url: (String val | None) = None
+    var f_model: (String val | None) = None
+    var f_api_key: (String val | None) = None
+    var f_cwd: (String val | None) = None
+    var f_mcp: (String val | None) = None
+    var f_db_url: (String val | None) = None
+    var f_ca_bundle: (String val | None) = None
+    match file_cfg
+    | let f: FileConfig val =>
+      f_base_url = _nonempty(f.base_url)
+      f_model = _nonempty(f.model)
+      f_api_key = _nonempty(f.api_key)
+      f_cwd = _nonempty(f.cwd)
+      f_mcp = _nonempty(f.mcp_path)
+      f_db_url = _nonempty(f.db_url)
+      f_ca_bundle = _nonempty(f.ca_bundle)
+    | None =>
+      None
+    end
+
+    let base_url_final =
+      ConfigMerge.str(base_url, f_base_url, "http://localhost:11434/v1")
+    let model_final = ConfigMerge.str(model, f_model, "")
+    let api_key_final = ConfigMerge.opt(api_key, f_api_key)
+    let mcp_final = ConfigMerge.opt(mcp_path, f_mcp)
+    let db_final = ConfigMerge.opt(db_url, f_db_url)
+    let ca_final = ConfigMerge.opt(ca_bundle, f_ca_bundle)
+    let cwd_final = ConfigMerge.opt(cwd, f_cwd)
+
+    if base_url_final.size() == 0 then
       return "--base-url must not be empty"
     end
 
     if resume then
-      match db_url
+      match db_final
       | None =>
         return "--resume requires --db-url"
       | let _: String val =>
@@ -284,25 +323,42 @@ actor Main
       end
     end
 
-    // The workspace: an explicit --cwd (made absolute and clean), or the
-    // process's working directory.
+    // The workspace: an explicit --cwd or config cwd (made absolute and
+    // clean), or the process's working directory.
     let workspace: String val =
-      if cwd.size() > 0 then
-        Path.abs(Path.clean(cwd))
-      else
+      match cwd_final
+      | let c: String val =>
+        if c.size() > 0 then
+          Path.abs(Path.clean(c))
+        else
+          Path.cwd()
+        end
+      | None =>
         Path.cwd()
       end
 
     Config(
-      base_url,
-      model,
-      api_key,
+      base_url_final,
+      model_final,
+      api_key_final,
       workspace,
       auto_approve,
-      mcp_path,
-      db_url,
+      mcp_final,
+      db_final,
       resume,
-      ca_bundle)
+      ca_final)
+
+  fun ref _nonempty(v: (String val | None)): (String val | None) =>
+    match v
+    | let s: String val =>
+      if s.size() > 0 then
+        s
+      else
+        None
+      end
+    | None =>
+      None
+    end
 
   fun ref _get(args: Array[String] val, i: USize): (String val | None) =>
     if i < args.size() then
