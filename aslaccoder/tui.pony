@@ -10,6 +10,7 @@ actor Tui
   Main constructs the terminal and calls start() once every piece exists.
   """
   let _out: OutStream
+  let _term_auth: TerminalAuth
   let _config: Config
   let _items: Array[RenderItem] = Array[RenderItem]
   let _input: InputLine = InputLine
@@ -26,8 +27,13 @@ actor Tui
   var _confirming: Bool = false
   var _confirm_name: String val = ""
 
-  new create(out: OutStream, config: Config) =>
+  new create(
+    out: OutStream,
+    config: Config,
+    term_auth: TerminalAuth)
+    =>
     _out = out
+    _term_auth = term_auth
     _config = config
     _welcome()
     _render()
@@ -290,8 +296,11 @@ actor Tui
     _out.flush()
 
   fun ref _quit() =>
-    // Restore the terminal before leaving; a stuck raw-mode terminal is
-    // worse than an abrupt exit.
+    // Restore the terminal synchronously before @exit. ANSITerm's own
+    // dispose is an actor message, and @exit never lets queued messages
+    // run — relying on it left the terminal stuck in raw mode after
+    // every quit.
+    TerminalMode.restore(_term_auth)
     match _term
     | let t: ANSITerm tag => t.dispose()
     end

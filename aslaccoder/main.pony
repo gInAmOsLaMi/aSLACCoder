@@ -53,13 +53,13 @@ actor Main
 
     if _has(args, "--help") or _has(args, "-h") then
       _usage(env.out)
-      Exit(0)
+      // No Exit here: returning lets the runtime drain buffered stdout
+      // first. Exit(0) races the IO actor and can drop the output.
       return
     end
 
     if _has(args, "--version") then
-      env.out.print("aslaccoder 0.7.0 (phase 7: session import)")
-      Exit(0)
+      env.out.print("aslaccoder 0.7.1 (bugfix: terminal restore + flag flush)")
       return
     end
 
@@ -97,9 +97,9 @@ actor Main
       return
     end
 
-    let tui = Tui(env.out, config)
-    let signal_auth = SignalAuth(env.root)
     let term_auth = TerminalAuth(env.root)
+    let tui = Tui(env.out, config, term_auth)
+    let signal_auth = SignalAuth(env.root)
 
     // Decode stdin keystroke-by-keystroke, including escape sequences.
     // ANSITerm restores the terminal mode when disposed.
