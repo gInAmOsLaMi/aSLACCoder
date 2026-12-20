@@ -24,7 +24,7 @@ use @pq_send_query_params[I32](
   conn: Pointer[None],
   command: Pointer[U8] tag,
   n_params: I32,
-  param_values: Pointer[Pointer[U8]] tag,
+  param_values: Pointer[Pointer[U8 val] tag] tag,
   param_formats: Pointer[I32] tag,
   result_format: I32
 )
@@ -62,6 +62,8 @@ use @pq_cancel_finish[None](cancel: Pointer[None])
 // String helpers from libc
 use @strlen[USize](s: Pointer[U8] tag)
 use @memcpy[Pointer[None]](dst: Pointer[None] tag, src: Pointer[None] tag, n: USize)
+use @strdup[Pointer[U8]](s: Pointer[U8] tag)
+use @free[None](p: Pointer[U8] tag)
 
 // ASIO readiness (epoll-backed on Linux)
 // pony_asio_event_create is declared by the fork stdlib
@@ -204,6 +206,21 @@ class QueryResult
       None
     end
 
+// A query held in the queue while another command is in flight.
+class PendingQuery
+  let sql: String val
+  let params: (Array[(String val | None)] val | None)
+  let notify: QueryCallback tag
+
+  new create(
+    sql': String val,
+    params': (Array[(String val | None)] val | None),
+    notify': QueryCallback tag)
+    =>
+    sql = sql'
+    params = params'
+    notify = notify'
+
 // Callback traits for async operations (sendable via interface tag).
 
 interface tag ConnectCallback
@@ -232,8 +249,7 @@ actor PqConnection is AsioEventNotify
   // Queries that arrived while one was in flight. libpq rejects a second
   // send until the first command's results are consumed, so these wait
   // their turn and start when the in-flight one completes.
-  var _pending: Array[(String val, QueryCallback tag)] = Array[
-    (String val, QueryCallback tag)]
+  var _pending: Array[PendingQuery] = Array[PendingQuery]
 
   new create() =>
     None
@@ -300,17 +316,53 @@ actor PqConnection is AsioEventNotify
 
     match _query_notify
     | None =>
-      _begin_query(sql, notify)
+      _begin_query(sql, None, notify)
     | let queued: QueryCallback tag =>
       // A command is in flight; its results are not consumed yet. Queue
       // this one — it starts when the in-flight command completes.
       let sql_val: String val = sql.clone()
-      _pending.push((sql_val, queued))
+      _pending.push(PendingQuery(sql_val, None, queued))
     end
 
-  fun ref _begin_query(sql: String, notify: QueryCallback tag) =>
+  // Send a query with bound parameters ($1, $2, ...). Values go over as
+  // text; libpq does the quoting, so no SQL-literal escaping is needed at
+  // the call site. A None value binds SQL NULL. The extended protocol does
+  // not allow multiple commands in one parameterized string.
+  be query_params(
+    sql: String,
+    params: Array[(String val | None)] val,
+    notify: QueryCallback tag)
+    =>
+    if not _opened then
+      let err = recover iso QueryResult(
+        ResultStatus.fatal_error(),
+        recover ref Array[String] end,
+        recover ref Array[ResultRow] end,
+        "connection not opened"
+      ) end
+      notify.on_query(consume err)
+      return
+    end
+
+    match _query_notify
+    | None =>
+      _begin_query(sql, params, notify)
+    | let queued: QueryCallback tag =>
+      let sql_val: String val = sql.clone()
+      _pending.push(PendingQuery(sql_val, params, queued))
+    end
+
+  fun ref _begin_query(
+    sql: String,
+    params: (Array[(String val | None)] val | None),
+    notify: QueryCallback tag)
+    =>
     _query_notify = notify
-    let sent = @pq_send_query(_conn, sql.cstring())
+    let sent =
+      match params
+      | None => @pq_send_query(_conn, sql.cstring())
+      | let ps: Array[(String val | None)] val => _send_params(sql, ps)
+      end
     if sent == 0 then
       let err = recover iso QueryResult(
         ResultStatus.fatal_error(),
@@ -329,6 +381,47 @@ actor PqConnection is AsioEventNotify
     // an edge-triggered event does not report a level that was set before
     // registration. Run one pump pass immediately.
     _consume_and_collect()
+
+  fun ref _send_params(
+    sql: String,
+    params: Array[(String val | None)] val)
+    : I32
+    =>
+    // PQsendQueryParams copies the values during the call, so the C
+    // strings only need to live this long: strdup each value (a NULL value
+    // binds SQL NULL via a null pointer) and free them all afterwards.
+    let values = Array[Pointer[U8] tag](params.size())
+    var failed = false
+    for v in params.values() do
+      match v
+      | let s: String val =>
+        let p = @strdup(s.cstring())
+        if p.is_null() then
+          failed = true
+        end
+        values.push(p)
+      | None =>
+        values.push(Pointer[U8])
+      end
+    end
+    if failed then
+      for p in values.values() do
+        @free(p)
+      end
+      return 0
+    end
+    // NULL formats means "all text"; result format 1 is text too.
+    let sent = @pq_send_query_params(
+      _conn,
+      sql.cstring(),
+      params.size().i32(),
+      values.cpointer(),
+      Pointer[I32],
+      1)
+    for p in values.values() do
+      @free(p)
+    end
+    sent
 
   // Cancel an in-progress query through a nonblocking cancel connection.
   be cancel(notify: ErrorCallback tag) =>
@@ -484,7 +577,7 @@ actor PqConnection is AsioEventNotify
     if _pending.size() > 0 then
       try
         let entry = _pending.shift()?
-        _begin_query(entry._1, entry._2)
+        _begin_query(entry.sql, entry.params, entry.notify)
       end
     end
 

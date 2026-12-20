@@ -8,33 +8,8 @@ actor \nodoc\ Main is TestList
     None
 
   fun tag tests(test: PonyTest) =>
-    test(_TestSqlQuote)
-    test(_TestSqlText)
     test(_TestCodecRoundTrip)
     test(_TestCodecGarbage)
-
-
-class \nodoc\ iso _TestSqlQuote is UnitTest
-  fun name(): String => "sessions/sql-quote"
-
-  fun ref apply(h: TestHelper) =>
-    h.assert_eq[String]("'abc'", Sql.quote("abc"))
-    // The single quote is the only escape: doubled.
-    h.assert_eq[String]("'it''s'", Sql.quote("it's"))
-    h.assert_eq[String]("''''", Sql.quote("'"))
-    h.assert_eq[String]("''", Sql.quote(""))
-    // Backslashes stay literal (standard_conforming_strings=on).
-    h.assert_eq[String]("'a\\b'", Sql.quote("a\\b"))
-    // A path containing a quote character.
-    h.assert_eq[String]("'/tmp/we''ird/x'", Sql.quote("/tmp/we'ird/x"))
-
-
-class \nodoc\ iso _TestSqlText is UnitTest
-  fun name(): String => "sessions/sql-text"
-
-  fun ref apply(h: TestHelper) =>
-    h.assert_eq[String]("NULL", Sql.text(None))
-    h.assert_eq[String]("'x'", Sql.text("x"))
 
 
 class \nodoc\ iso _TestCodecRoundTrip is UnitTest

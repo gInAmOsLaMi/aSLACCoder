@@ -13,7 +13,7 @@ Persistence is opt-in: nothing touches the database unless `--db-url` is
 given, and the conversation stays in memory for the life of the process
 otherwise.
 
-The driver runs SQL strings with no bind parameters, so every value is
-quoted by `Sql` (single quotes doubled; backslashes literal under the
-default standard_conforming_strings setting).
+Every value-carrying query binds its values through the extended protocol
+($1, $2, ...), so libpq does the quoting — no SQL-literal escaping at the
+call site, and a None value binds SQL NULL.
 """

@@ -32,10 +32,11 @@ Linux only. No Corral; consume with PONYPATH or `ponyc -p`.
 
 ## Scope note
 
-ponypq's public API runs a SQL string (pq_send_query); bind parameters are not
-exposed. aslasql therefore takes a SQL string. For user-supplied values, escape
-them at the call site (or use a vetted allowlist) until bind parameters are
-exposed by the driver. This is documented, not hidden.
+Queries run as SQL strings; `query_params` binds values through the extended
+protocol ($1, $2, ...), so libpq does the quoting and user-supplied values
+need no escaping at the call site. A None value binds SQL NULL. The extended
+protocol does not allow multiple commands in one parameterized string; send
+those as plain `query` strings.
 """
 
 use pgclient = "pgclient"
@@ -123,6 +124,22 @@ actor Database
     match _conn
     | let conn: pgclient.PqConnection tag =>
       conn.query(sql, _QueryNotify(notify))
+    | None =>
+      notify.on_query_error("database not connected")
+    end
+
+  // Run a query with bound parameters ($1, $2, ...). Values are sent as
+  // text and libpq does the quoting — no escaping at the call site. A
+  // None value binds SQL NULL. The extended protocol does not allow
+  // multiple commands in one parameterized string.
+  be query_params(
+    sql: String,
+    params: Array[(String val | None)] val,
+    notify: RowsNotify tag)
+    =>
+    match _conn
+    | let conn: pgclient.PqConnection tag =>
+      conn.query_params(sql, params, _QueryNotify(notify))
     | None =>
       notify.on_query_error("database not connected")
     end

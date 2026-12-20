@@ -3,35 +3,6 @@ use "collections"
 use "json"
 use "time"
 
-primitive Sql
-  """
-  SQL literal helpers. The driver runs SQL strings — it has no bind
-  parameters — so every value is quoted here. Single quotes are doubled;
-  backslashes stay literal under the default standard_conforming_strings
-  setting, which is the assumption this relies on.
-  """
-  fun quote(value: String val): String val =>
-    let out: String ref = String
-    out.push('\'')
-    for ch in value.values() do
-      if ch == 0x27 then
-        out.push('\'')
-      end
-      out.push(ch)
-    end
-    out.push('\'')
-    out.clone()
-
-  fun text(value: (String val | None)): String val =>
-    """
-    A quoted literal, or the NULL keyword.
-    """
-    match value
-    | let s: String val => quote(s)
-    | None => "NULL"
-    end
-
-
 primitive SessionCodec
   """
   Tool-call lists as JSON for the messages table: an array of
@@ -146,6 +117,10 @@ actor SessionStore is (ConnectNotify & RowsNotify)
   one, and tells the agent when it is ready. Appends are only accepted
   once the session is ready; the agent gates its first turn on that.
 
+  Every value-carrying query binds its values through the extended
+  protocol ($1, $2, ...) — libpq does the quoting, so nothing here
+  escapes SQL literals by hand.
+
   The phase counter tracks which query is in flight, because aslasql
   delivers every result through the same on_rows callback:
 
@@ -202,7 +177,9 @@ actor SessionStore is (ConnectNotify & RowsNotify)
     | 2 =>
       if _resume then
         _phase = 3
-        _db.query(_find_session_sql(), this)
+        let ps = Array[(String val | None)](1)
+        ps.push(_workspace)
+        _db.query_params(_find_session_sql(), ps.clone(), this)
       else
         _new_session()
       end
@@ -224,7 +201,9 @@ actor SessionStore is (ConnectNotify & RowsNotify)
       | let sid: String val =>
         _pending_id = sid
         _phase = 4
-        _db.query(_load_messages_sql(sid), this)
+        let ps = Array[(String val | None)](1)
+        ps.push(sid)
+        _db.query_params(_load_messages_sql(), ps.clone(), this)
       | None =>
         // Nothing to resume: start fresh.
         _new_session()
@@ -275,9 +254,14 @@ actor SessionStore is (ConnectNotify & RowsNotify)
       end
       let seq = _seq
       _seq = _seq + 1
-      _db.query(
-        _append_sql(sid, seq, role, content, tool_calls_json, tool_call_id),
-        this)
+      let ps = Array[(String val | None)](6)
+      ps.push(sid)
+      ps.push(seq.string())
+      ps.push(role)
+      ps.push(content)
+      ps.push(tool_calls_json)
+      ps.push(tool_call_id)
+      _db.query_params(_append_sql(), ps.clone(), this)
     | None =>
       _notify.on_append_failed("session is not ready")
     end
@@ -291,15 +275,15 @@ actor SessionStore is (ConnectNotify & RowsNotify)
     let sid: String val = id.clone()
     _session_id = sid
     _phase = 5
-    let sql: String ref = String
-    sql.append("INSERT INTO aslaccoder_sessions (id, workspace, model) VALUES (")
-    sql.append(Sql.quote(sid))
-    sql.append(", ")
-    sql.append(Sql.quote(_workspace))
-    sql.append(", ")
-    sql.append(Sql.quote(_model))
-    sql.append(")")
-    _db.query(sql.clone(), this)
+    let ps = Array[(String val | None)](3)
+    ps.push(sid)
+    ps.push(_workspace)
+    ps.push(_model)
+    _db.query_params(
+      "INSERT INTO aslaccoder_sessions (id, workspace, model) " +
+      "VALUES ($1, $2, $3)",
+      ps.clone(),
+      this)
 
   fun _stored_messages(rows: Rows val): Array[StoredMessage] val =>
     let out = Array[StoredMessage](rows.row_count())
@@ -352,33 +336,19 @@ actor SessionStore is (ConnectNotify & RowsNotify)
     "PRIMARY KEY (session_id, seq))"
 
   fun _find_session_sql(): String val =>
-    "SELECT id FROM aslaccoder_sessions WHERE workspace = " +
-    Sql.quote(_workspace) + " ORDER BY updated_at DESC LIMIT 1"
+    // The most recently created session for this workspace. Sessions are
+    // only created, never meaningfully mutated, so creation time is the
+    // recency ordering.
+    "SELECT id FROM aslaccoder_sessions WHERE workspace = $1 " +
+    "ORDER BY created_at DESC LIMIT 1"
 
-  fun _load_messages_sql(session_id: String val): String val =>
+  fun _load_messages_sql(): String val =>
     "SELECT role, content, tool_calls, tool_call_id " +
-    "FROM aslaccoder_messages WHERE session_id = " +
-    Sql.quote(session_id) + " ORDER BY seq"
+    "FROM aslaccoder_messages WHERE session_id = $1 ORDER BY seq"
 
-  fun _append_sql(
-    session_id: String val,
-    seq: USize,
-    role: String val,
-    content: (String val | None),
-    tool_calls_json: (String val | None),
-    tool_call_id: (String val | None))
-    : String val
-    =>
-    // Two statements in one simple-query round trip: the INSERT
-    // carries the message, the UPDATE keeps updated_at current so
-    // "most recent session" stays meaningful.
+  fun _append_sql(): String val =>
+    // One statement: the extended protocol does not allow multiple
+    // commands in one parameterized string.
     "INSERT INTO aslaccoder_messages " +
-    "(session_id, seq, role, content, tool_calls, tool_call_id) VALUES (" +
-    Sql.quote(session_id) + ", " +
-    seq.string() + ", " +
-    Sql.quote(role) + ", " +
-    Sql.text(content) + ", " +
-    Sql.text(tool_calls_json) + ", " +
-    Sql.text(tool_call_id) +
-    "); UPDATE aslaccoder_sessions SET updated_at = now() WHERE id = " +
-    Sql.quote(session_id)
+    "(session_id, seq, role, content, tool_calls, tool_call_id) " +
+    "VALUES ($1, $2, $3, $4, $5, $6)"
