@@ -128,8 +128,13 @@ Main ── parses args, builds the terminal stack, wires actors
    `--ca-bundle` PEM file. Verified against a local HTTPS server with a
    self-signed certificate: rejected without the bundle, full chat
    completion with it. `ssl` is in `net`; OpenSSL comes from the system.
-7. **Phase 7 (not started)** — session-management extensions on top of
-   Phase 5:
+7. **Phase 7 (not started)** — quality-of-life extensions:
+   - **Persistent config file** — `~/.config/aslaccoder/config.json`
+     holding base-url, model, api-key, cwd, mcp, db-url, and ca-bundle,
+     so an ordinary run is just `aslaccoder` with no flags. CLI flags
+     override the file; the file overrides built-in defaults. (An
+     optional project-level `.aslaccoder.json` can follow for per-repo
+     settings.)
    - **Session selection** — `--resume <id>` to continue a specific
      session, plus a way to list/browse the stored sessions for a
      workspace (id, created time, model, message count).
