@@ -1,0 +1,50 @@
+name: Triage
+
+# Closes the "someone must notice" gap: when CI fails, GitHub files (or
+# refreshes) a triage issue itself — with run link, failing job names, and
+# the per-package tally lines scraped from the log. No human relay needed;
+# the repo remembers its own redness across sessions.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+
+jobs:
+  file-issue:
+    name: File failure triage issue
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Scrape and file
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          gh label create ci-triage --force \
+            --color b60205 --description "auto-filed CI failure" \
+            -R "$GITHUB_REPOSITORY" 2>/dev/null || true
+          BODY="Automatically filed by Triage — CI run failed.\n\nRun: $RUN_URL\n\n"
+          while read -r jid jname; do
+            BODY="${BODY}### ${jname}\n"
+            LINES=$(gh run view --job="$jid" --log 2>/dev/null \
+              | sed 's/.*Z //' \
+              | grep -E "Error|error|FAILED|failed:" | head -20 || true)
+            [ -n "$LINES" ] && BODY="${BODY}\`\`\`\n${LINES}\n\`\`\`\n\n"
+          done < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" \
+            --jq '.jobs[] | "\(.id) \(.name)"')
+          EXISTING=$(gh issue list -R "$GITHUB_REPOSITORY" --label ci-triage --state open \
+            --json number --jq '.[0].number' || true)
+          TITLE="CI failure $(date -u +%F-%H%M) (run $RUN_ID)"
+          if [ -n "$EXISTING" ]; then
+            gh issue edit "$EXISTING" -R "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY" --label ci-triage
+          fi
