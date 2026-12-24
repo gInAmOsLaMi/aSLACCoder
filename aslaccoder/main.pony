@@ -8,6 +8,7 @@ use "llm"
 use "mcpclient"
 use "net"
 use "sessions"
+use "time"
 use "tools"
 
 primitive SSLContexts
@@ -252,6 +253,45 @@ actor Main
       None
     end
     tui.start(term, agent)
+
+    // --- Fleet dashboard: live probes + refresh timer ---
+    // The dashboard view (Tab toggles to it) renders fleet-ops panels
+    // fed by these probes. They auto-fetch on create and every 30s via
+    // the refresh timer; each panel keeps its last good snapshot.
+    let home = _home_from(env.vars)
+    let vars = Array[String](2)
+    vars.push("PATH=/usr/local/bin:/usr/bin:/bin")
+    vars.push("HOME=".add(home))
+    let repos = Array[String val](2)
+    repos.push("gInAmOsLaMi/pony-webframework")
+    repos.push("gInAmOsLaMi/PonyIRCBot")
+    let gh = GhCi(env.root, tui, repos.clone(), vars.clone())
+    tui.ci_source(gh)
+    let disk = DiskProbe(env.root, tui, vars.clone())
+    tui.disk_source(disk)
+    let watchdogs = WatchdogsProbe(env.root, tui, home)
+    tui.watchdogs_source(watchdogs)
+    let roster = RosterProbe(env.root, tui, home)
+    tui.roster_source(roster)
+    let cmds = CmdProbe(env.root, tui, home)
+    tui.cmd_source(cmds)
+    let timers = Timers()
+    let notifier: TimerNotify iso = RefreshTick(tui)
+    let timer = Timer(consume notifier, 5_000_000_000, 30_000_000_000)
+    timers(consume timer)
+    tui.timer_source(timers)
+
+  fun ref _home_from(vars: Array[String] val): String val =>
+    """
+    HOME from the environment's KEY=VALUE list; empty when absent.
+    """
+    let prefix: String val = "HOME="
+    for kv in vars.values() do
+      if kv.at(prefix, 0) then
+        return kv.substring(prefix.size().isize())
+      end
+    end
+    ""
 
   fun ref _flag_value(
     args: Array[String] val,
