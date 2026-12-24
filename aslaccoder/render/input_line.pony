@@ -107,6 +107,15 @@ class InputLine
     end
     line
 
+  fun ref clear() =>
+    """
+    Discard the buffer without recording it in history.
+    """
+    _chars.truncate(0)
+    _cursor = 0
+    _browsing = None
+    _draft.truncate(0)
+
   fun ref history_prev(): Bool =>
     """
     Move to an older history line. False when there is no older line.

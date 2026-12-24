@@ -1,15 +1,22 @@
 use "term"
 use "render"
+use "time"
 
-actor Tui
+actor Tui is LiveNotify
   """
   Owns the screen: conversation view, input line, and terminal lifecycle.
 
   State lives here; rendering is delegated to the pure render package.
   Input arrives as decoded events from TuiInput, which ANSITerm owns.
   Main constructs the terminal and calls start() once every piece exists.
+
+  Two views on one screen, toggled with Tab: the fleet-ops dashboard
+  (RIDERS / CI / WATCHDOGS / PARTNER QUEUE + budget strip, fed by the
+  live probes) and the agent conversation. The dashboard renders through
+  Deck.compose — the same panel renderer fleetdeck uses.
   """
   let _out: OutStream
+  let _term_auth: TerminalAuth
   let _config: Config
   let _items: Array[RenderItem] = Array[RenderItem]
   let _input: InputLine = InputLine
@@ -26,8 +33,55 @@ actor Tui
   var _confirming: Bool = false
   var _confirm_name: String val = ""
 
-  new create(out: OutStream, config: Config) =>
+  // --- Dashboard view (fleet-ops panels) ---
+  // Tab 0 = dashboard, 1 = agent. The dashboard is the default view: the
+  // integrated app opens on the fleet deck, the agent is one Tab away.
+  var _tab: USize = 0
+  var _ascii: Bool = false
+  var _riders: Array[String val] val =
+    recover val
+      let a = Array[String val]
+      a.push("(loading roster...)")
+      a
+    end
+  var _riders_meta: (String val | None) = None
+  var _ci: Array[String val] val =
+    recover val
+      let a = Array[String val]
+      a.push("(loading gh...)")
+      a
+    end
+  var _watchdogs: Array[String val] val =
+    recover val
+      let a = Array[String val]
+      a.push("(probing watchdogs...)")
+      a
+    end
+  var _queue: Array[String val] val =
+    recover val
+      let a = Array[String val]
+      a.push("(loading roster...)")
+      a
+    end
+  var _budget_riders: String val = ""
+  var _budget_disk: String val = ""
+  var _budget_cmd: String val = ""
+  var _dash_status: String = ""
+  // Live probe references (for refetch on the refresh timer).
+  var _ci_gh: (GhCi tag | None) = None
+  var _disk: (DiskProbe tag | None) = None
+  var _watchdogs_probe: (WatchdogsProbe tag | None) = None
+  var _roster_probe: (RosterProbe tag | None) = None
+  var _cmd_probe: (CmdProbe tag | None) = None
+  var _timers: (Timers tag | None) = None
+
+  new create(
+    out: OutStream,
+    config: Config,
+    term_auth: TerminalAuth)
+    =>
     _out = out
+    _term_auth = term_auth
     _config = config
     _welcome()
     _render()
@@ -226,8 +280,9 @@ actor Tui
     _render()
 
   be key_tab() =>
-    // Completion arrives with the tools phase.
-    None
+    // Tab toggles the two views: dashboard <-> agent conversation.
+    _tab = (_tab + 1) % 2
+    _render()
 
   be key_escape() =>
     // Esc cancels the in-flight turn (or a pending confirmation).
@@ -264,6 +319,13 @@ actor Tui
         "aSLACCoder — type a message and press Enter. Up/Down browse history, PageUp/PageDown scroll, Esc cancels the current turn, Ctrl-C quits."))
 
   fun ref _render() =>
+    if _tab == 0 then
+      _render_dashboard()
+    else
+      _render_agent()
+    end
+
+  fun ref _render_agent() =>
     let items =
       if _streaming then
         let all = Array[RenderItem](_items.size() + 1)
@@ -289,9 +351,233 @@ actor Tui
         Panel.lines(_files)))
     _out.flush()
 
+  fun ref _render_dashboard() =>
+    _out.write(
+      Deck.compose(
+        _dash_header(),
+        _dash_panels(),
+        _budget_strip(),
+        _input.text(),
+        _input.cursor(),
+        _rows,
+        _cols,
+        _ascii))
+    _out.flush()
+
+  // --- Dashboard view: fleet-ops panels (fleetdeck's Deck renderer) ---
+
+  fun ref _dash_panels(): Array[PanelContent] val =>
+    recover val
+      let a = Array[PanelContent]
+      a.push(PanelContent(_dash_title("●", "RIDERS"), _riders_meta, _riders))
+      a.push(PanelContent(_dash_title("◉", "CI"), None, _ci))
+      a.push(PanelContent(_dash_title("◈", "WATCHDOGS"), None, _watchdogs))
+      a.push(PanelContent(_dash_title("▤", "PARTNER QUEUE"), None, _queue))
+      a
+    end
+
+  fun ref _dash_title(glyph: String val, name: String val): String val =>
+    // Unicode glyphs mark the panels in normal mode; ASCII mode drops
+    // them (they render as garbage boxes on brittle terminals).
+    if _ascii then
+      name.clone()
+    else
+      var t: String ref = String
+      t.append(glyph)
+      t.push(' ')
+      t.append(name)
+      t.clone()
+    end
+
+  fun ref _budget_strip(): String val =>
+    // The segments the probes report (riders budget, disk, command
+    // channel) joined; dot separators keep the strip ASCII.
+    let parts = Array[String val]
+    if _budget_riders.size() > 0 then
+      parts.push(_budget_riders)
+    end
+    if _budget_disk.size() > 0 then
+      parts.push(_budget_disk)
+    end
+    if _budget_cmd.size() > 0 then
+      parts.push(_budget_cmd)
+    end
+    if parts.size() == 0 then
+      return ""
+    end
+    var s = String
+    var first = true
+    for p in parts.values() do
+      if not first then
+        s.append(" . ")
+      end
+      s.append(p)
+      first = false
+    end
+    s.clone()
+
+  fun ref _dash_header(): Array[String val] val =>
+    // The banner drops on short terminals; the info line stays.
+    let banner: Array[String val] val =
+      recover val
+        let a = Array[String val]
+        if (_rows >= 20) then
+          a.push("  _   ____ _     _    ____  ____  ____")
+          a.push(" / \\ / ___| |   / \\  / ___|/ ___|/ ___|")
+          a.push("/ _ \\___ \\ |  / _ \\ | |   | |   \\___ \\")
+        end
+        a
+      end
+    var header = Array[String val]
+    for b in banner.values() do
+      header.push(b)
+    end
+    let sep: String val = if _ascii then "." else "·" end
+    let left: String ref = String
+    left.append("aslaccoder ")
+    left.append(sep)
+    left.append(" fleet ops ")
+    left.append(sep)
+    left.append(" debian13 ")
+    left.append(sep)
+    left.append(" owner: gInAmOsLaMi")
+    let left_w = left.codepoints()
+    let right: String val =
+      if _dash_status.size() > 0 then
+        _dash_status.clone()
+      else
+        var s = String
+        s.append("live ")
+        s.append(sep)
+        s.append(" Tab for agent")
+        s.clone()
+      end
+    var line: String ref = String
+    line.append(left)
+    if right.size() > 0 then
+      let pad =
+        if _cols > (left_w + right.codepoints() + 2) then
+          _cols - left_w - right.codepoints() - 2
+        else
+          1
+        end
+      var p: USize = 0
+      while p < pad do
+        line.push(' ')
+        p = p + 1
+      end
+      line.append(ANSI.grey())
+      line.append(right)
+      line.append(ANSI.reset())
+    end
+    header.push(line.clone())
+    header.clone()
+
+  // --- LiveNotify: the probes report panel data back ---
+
+  be ci_update(lines: Array[String val] val) =>
+    _ci = lines
+    _render()
+
+  be ci_error(msg: String val) =>
+    let line = String
+    line.append("gh: ")
+    line.append(msg)
+    _ci = recover val
+      let a = Array[String val]
+      a.push(line.clone())
+      a
+    end
+    _render()
+
+  be budget_update(line: String val) =>
+    _budget_disk = line
+    _render()
+
+  be budget_error(msg: String val) =>
+    _budget_disk = ("disk error: " + msg).clone()
+    _render()
+
+  be watchdogs_update(lines: Array[String val] val) =>
+    _watchdogs = lines
+    _render()
+
+  be roster_update(
+    riders: Array[String val] val,
+    queue: Array[String val] val,
+    meta: (String val | None),
+    budget: String val)
+    =>
+    _riders = riders
+    _queue = queue
+    _riders_meta = meta
+    _budget_riders = budget
+    _render()
+
+  be cmd_update(segment: String val) =>
+    _budget_cmd = segment
+    _render()
+
+  // --- Probe sources + refresh timer ---
+
+  be ci_source(gh: GhCi tag) =>
+    _ci_gh = gh
+
+  be disk_source(probe: DiskProbe tag) =>
+    _disk = probe
+
+  be watchdogs_source(probe: WatchdogsProbe tag) =>
+    _watchdogs_probe = probe
+
+  be roster_source(probe: RosterProbe tag) =>
+    _roster_probe = probe
+
+  be cmd_source(probe: CmdProbe tag) =>
+    _cmd_probe = probe
+
+  be timer_source(timers: Timers tag) =>
+    _timers = timers
+
+  be tick() =>
+    // The refresh timer: periodic full refetch. Each panel keeps its
+    // last good snapshot until its new one lands.
+    _refresh_all()
+    _render()
+
+  fun ref _refresh_all() =>
+    match _ci_gh
+    | let gh: GhCi tag => gh.refetch()
+    else
+      None
+    end
+    match _disk
+    | let probe: DiskProbe tag => probe.refetch()
+    else
+      None
+    end
+    match _watchdogs_probe
+    | let probe: WatchdogsProbe tag => probe.refetch()
+    else
+      None
+    end
+    match _roster_probe
+    | let probe: RosterProbe tag => probe.refetch()
+    else
+      None
+    end
+    match _cmd_probe
+    | let probe: CmdProbe tag => probe.refetch()
+    else
+      None
+    end
+
   fun ref _quit() =>
-    // Restore the terminal before leaving; a stuck raw-mode terminal is
-    // worse than an abrupt exit.
+    // Teardown discipline: unsubscribe the refresh timer's asio event
+    // first, then restore the terminal synchronously before @exit.
+    match _timers
+    | let t: Timers tag => t.dispose()
+    end
+    TerminalMode.restore(_term_auth)
     match _term
     | let t: ANSITerm tag => t.dispose()
     end

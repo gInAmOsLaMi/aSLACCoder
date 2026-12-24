@@ -22,6 +22,11 @@ actor \nodoc\ Main is TestList
     test(_TestPanelLines)
     test(_TestPanelCell)
     test(_TestScreenWithPanel)
+    test(_TestTextAnsiTruncate)
+    test(_TestCivilTime)
+    test(_TestDeckCompose)
+    test(_TestDeckSmall)
+    test(_TestDeckAscii)
 
 
 primitive \nodoc\ _Util
@@ -36,6 +41,13 @@ primitive \nodoc\ _Util
       first = false
     end
     s.clone()
+
+  fun one_line(line: String val): Array[String val] val =>
+    recover val
+      let a = Array[String val]
+      a.push(line)
+      a
+    end
 
 
 class \nodoc\ iso _TestTextTruncate is UnitTest
@@ -292,3 +304,262 @@ class \nodoc\ iso _TestScreenWithPanel is UnitTest
       items, "", 0, "", 0, 10, 100, "test",
       recover val Array[PanelLine] end)
     h.assert_eq[Bool](false, empty.contains("│"))
+
+
+primitive \nodoc\ _Rows
+  fun of(screen: String box): Array[String val] val =>
+    let out = Array[String val]
+    var pos: USize = 0
+    var done = false
+    while not done do
+      let nl: (ISize | None) =
+        try
+          screen.find("\n", pos.isize())?
+        end
+      match nl
+      | let n: ISize =>
+        let row = String
+        row.append(screen.substring(pos.isize(), n))
+        if (row.size() > 0) and (_byte(row, row.size() - 1) == 0x0D) then
+          row.truncate(row.size() - 1)
+        end
+        out.push(row.clone())
+        pos = (n + 1).usize()
+      | None =>
+        done = true
+      end
+    end
+    out.clone()
+
+  fun _byte(s: String box, i: USize): U8 =>
+    try
+      s(i)?
+    else
+      0
+    end
+
+
+class \nodoc\ iso _TestTextAnsiTruncate is UnitTest
+  fun name(): String => "text/ansi-truncate"
+
+  fun ref apply(h: TestHelper) =>
+    let s = "abc\x1b[90mdef\x1b[0m"
+    h.assert_eq[USize](6, Text.display_w(s))
+    // Sequences take no columns: width 3 keeps exactly "abc".
+    h.assert_eq[String]("abc", Text.truncate(s, 3).clone())
+    // A sequence after the cut is dropped, not carried.
+    h.assert_eq[String]("ab", Text.truncate("ab\x1b[0m", 2).clone())
+    // rest skips sequences before the boundary...
+    h.assert_eq[String]("cd", Text.rest("ab\x1b[90mcd", 2).clone())
+    // ...and carries sequences starting inside the rest.
+    h.assert_eq[USize](
+      4,
+      Text.display_w(Text.rest("abcd\x1b[90mef", 2)))
+    h.assert_eq[Bool](
+      true,
+      Text.rest("abcd\x1b[90mef", 2).contains("\x1b[90m"))
+    // Plain text is unaffected.
+    h.assert_eq[String]("hel", Text.truncate("hello", 3).clone())
+    h.assert_eq[String]("lo", Text.rest("hello", 3).clone())
+
+
+class \nodoc\ iso _TestCivilTime is UnitTest
+  fun name(): String => "civil/time"
+
+  fun ref apply(h: TestHelper) =>
+    // Anchors: 2026-01-01 00:00 UTC = 1767225600; the box runs UTC.
+    h.assert_eq[I64](
+      1767225600,
+      Civil.epoch_from_ymd_hms(2026, 1, 1, 0, 0, 0))
+    h.assert_eq[I64](
+      1797768000,
+      Civil.epoch_from_ymd_hms(2026, 12, 20, 12, 0, 0))
+    // Leap day.
+    h.assert_eq[I64](
+      1709164800,
+      Civil.epoch_from_ymd_hms(2024, 2, 29, 0, 0, 0))
+
+    match Civil.parse_log_time("2026-12-19 22:29:59")
+    | let e: I64 => h.assert_eq[I64](1797719399, e)
+    | None => h.fail("parse_log_time: None")
+    end
+    match Civil.parse_iso8601("2026-12-20T11:20:00Z")
+    | let e: I64 => h.assert_eq[I64](1797765600, e)
+    | None => h.fail("parse_iso8601: None")
+    end
+    // Fractional part tolerated.
+    match Civil.parse_iso8601("2026-12-20T11:20:00.123Z")
+    | let e: I64 => h.assert_eq[I64](1797765600, e)
+    | None => h.fail("parse_iso8601 fraction: None")
+    end
+
+    // Malformed input yields None, never a wrong epoch.
+    match Civil.parse_log_time("not a timestamp")
+    | None => None
+    | let e: I64 => h.fail("parse_log_time accepted garbage")
+    end
+    match Civil.parse_iso8601("2026-13-20T00:00:00Z")
+    | None => None
+    | let _: I64 => h.fail("month 13 accepted")
+    end
+    match Civil.parse_iso8601("2026-12-20T25:00:00Z")
+    | None => None
+    | let _: I64 => h.fail("hour 25 accepted")
+    end
+    match Civil.parse_iso8601("2026-12-20T11:20:00")
+    | None => None
+    | let _: I64 => h.fail("missing Z accepted")
+    end
+
+    // Age text.
+    h.assert_eq[String]("1s", Civil.age_text(1000, 999))
+    h.assert_eq[String]("16m", Civil.age_text(1000, 40))
+    h.assert_eq[String]("2h", Civil.age_text(8200, 1000))
+    h.assert_eq[String]("2d", Civil.age_text(173800, 1000))
+    h.assert_eq[String]("0s", Civil.age_text(1000, 2000))
+
+
+class \nodoc\ iso _TestDeckCompose is UnitTest
+  fun name(): String => "deck/compose"
+
+  fun ref apply(h: TestHelper) =>
+    let header: Array[String val] val =
+      recover val
+        let a = Array[String val]
+        a.push("banner1")
+        a.push("banner2")
+        a.push("info")
+        a
+      end
+    let panels: Array[PanelContent] val =
+      recover val
+        let a = Array[PanelContent]
+        a.push(
+          PanelContent(
+            "RIDERS",
+            "cap 2/2",
+            recover val
+              let x = Array[String val]
+              x.push("r1")
+              x.push("r2")
+              x
+            end))
+        a.push(
+          PanelContent(
+            "CI",
+            None,
+            recover val
+              let x = Array[String val]
+              x.push("c1")
+              x
+            end))
+        a.push(
+          PanelContent(
+            "WATCHDOGS",
+            None,
+            recover val
+              let x = Array[String val]
+              x.push("w1")
+              x.push("w2")
+              x.push("w3")
+              x
+            end))
+        a.push(
+          PanelContent(
+            "QUEUE",
+            None,
+            recover val
+              let x = Array[String val]
+              x.push("q1")
+              x
+            end))
+        a
+      end
+
+    let screen: String val =
+      Deck.compose(header, panels, "budget", "cmd", 3, 24, 80).clone()
+
+    // Content.
+    h.assert_eq[Bool](true, screen.contains("RIDERS"))
+    h.assert_eq[Bool](true, screen.contains("cap 2/2"))
+    h.assert_eq[Bool](true, screen.contains("r1"))
+    h.assert_eq[Bool](true, screen.contains("w3"))
+    h.assert_eq[Bool](true, screen.contains("budget"))
+    h.assert_eq[Bool](true, screen.contains("> cmd"))
+    h.assert_eq[Bool](true, screen.contains("info"))
+
+    // Geometry: exactly 24 rows, every row exactly 80 display columns.
+    let rows = _Rows.of(screen)
+    h.assert_eq[USize](24, rows.size())
+    var bad: USize = 0
+    for row in rows.values() do
+      let w = Text.display_w(row)
+      if w != 80 then
+        bad = bad + 1
+      end
+    end
+    h.assert_eq[USize](0, bad)
+
+
+class \nodoc\ iso _TestDeckSmall is UnitTest
+  fun name(): String => "deck/small-terminal"
+
+  fun ref apply(h: TestHelper) =>
+    let header: Array[String val] val =
+      recover val Array[String val] end
+    let panels: Array[PanelContent] val =
+      recover val Array[PanelContent] end
+    // Too small for the grid: an empty screen, not a broken box.
+    let screen: String val =
+      Deck.compose(header, panels, "b", "", 0, 8, 30).clone()
+    h.assert_eq[USize](0, Text.display_w(screen))
+
+
+class \nodoc\ iso _TestDeckAscii is UnitTest
+  fun name(): String => "deck/ascii-mode"
+
+  fun ref apply(h: TestHelper) =>
+    let header: Array[String val] val =
+      recover val
+        let a = Array[String val]
+        a.push("info")
+        a
+      end
+    let panels: Array[PanelContent] val =
+      recover val
+        let a = Array[PanelContent]
+        a.push(PanelContent("RIDERS", None, _Util.one_line("r1")))
+        a.push(PanelContent("CI", None, _Util.one_line("c1")))
+        a.push(PanelContent("WATCHDOGS", None, _Util.one_line("w1")))
+        a.push(PanelContent("QUEUE", None, _Util.one_line("q1")))
+        a
+      end
+
+    let screen: String val =
+      Deck.compose(header, panels, "budget", "cmd", 0, 24, 80, true).clone()
+
+    // ASCII boxes only — no Unicode box glyphs anywhere.
+    h.assert_eq[Bool](true, screen.contains("+"))
+    h.assert_eq[Bool](true, screen.contains("|"))
+    h.assert_eq[Bool](true, screen.contains("-"))
+    h.assert_eq[Bool](false, screen.contains("─"))
+    h.assert_eq[Bool](false, screen.contains("│"))
+    h.assert_eq[Bool](false, screen.contains("┌"))
+
+    // Content still lands.
+    h.assert_eq[Bool](true, screen.contains("RIDERS"))
+    h.assert_eq[Bool](true, screen.contains("w1"))
+    h.assert_eq[Bool](true, screen.contains("budget"))
+    h.assert_eq[Bool](true, screen.contains("> cmd"))
+
+    // Geometry: exactly 24 rows, every row exactly 80 display columns.
+    let rows = _Rows.of(screen)
+    h.assert_eq[USize](24, rows.size())
+    var bad: USize = 0
+    for row in rows.values() do
+      let w = Text.display_w(row)
+      if w != 80 then
+        bad = bad + 1
+      end
+    end
+    h.assert_eq[USize](0, bad)
