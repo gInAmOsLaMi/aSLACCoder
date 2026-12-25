@@ -19,7 +19,7 @@ jobs:
   file-issue:
     name: File failure triage issue
     if: github.event.workflow_run.conclusion == 'failure'
-    runs-on: ubuntu-latest
+    runs-on: debian-latest
     steps:
       - name: Scrape and file
         shell: bash
