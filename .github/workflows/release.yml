@@ -10,7 +10,7 @@ permissions:
 jobs:
   binary:
     name: Build release binary (Debian 13)
-    runs-on: ubuntu-latest
+    runs-on: debian-latest
     container:
       image: debian:13
     steps:
